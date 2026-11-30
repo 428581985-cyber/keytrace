@@ -1,0 +1,26 @@
+# KeyTrace
+
+> Local-first Windows keystroke telemetry collector, typo-attribution engine, and offline drill generator using Raw Input and UI Automation diffs.
+
+KeyTrace runs 100% locally on Windows without network uploads. It captures keydown/keyup timings and UIA text commits into daily JSONL event logs (`%USERPROFILE%\.keytrace\events\YYYY-MM-DD.jsonl`), attributes confirmed motor typos separately from structural rewording and Chinese candidate-selection edits, renders a native desktop telemetry window + single-file HTML dashboard, and optionally feeds real-world weaknesses into the companion web trainer `428581985-cyber/keytrace-web` (or installs together as KeyTrace Suite).
+
+## Key Attribution Mechanisms
+
+- **Inputlog Individualized Pause Gate**: Separates structural thinking pauses from rapid motor slips via per-key median bounds (`min(keyMedian * 3, globalP50 * 2)`).
+- **Confirmed-Correction Gate**: Attributes in-place replacement corrections (`typos`) while quarantining unreplaced deletions (`typosUnreplaced`), collateral multi-backspaces, and bulk IDE autocomplete commits (`printable > keys`).
+- **Chinese Two-Layer Attribution**: Reads Windows IME composition events (`comp`) and Windows DoublePinyin registry slots to isolate Pinyin motor slips from candidate-selection edits.
+- **Privacy Guardrails**: Excludes password managers/banking windows by process list and offers strict keycode-only telemetry (`--no-text` / `captureText: false`).
+
+## Documentation
+
+- [README (English)](README.md): Overview, KeyTrace Suite bundled path, standalone release setup, CLI reference, and attribution design.
+- [README (Simplified Chinese)](README.zh-CN.md): Full Chinese documentation and local packaging instructions.
+- [Event Log Schema](docs/event-schema.md): JSONL v1 schema (`kd`, `ku`, `comp`, `commit`, `meta`), monotonic timing, and daily gzip rotation.
+- [Statistics & Attribution Spec](docs/stats-schema.md): Exact typo classification rules, `weakScore` formula, and blind calibration (`keytrace label`).
+- [Export Formats](docs/export-formats.md): `keybr`, `csv`, and `json` exporter formats.
+- [Practice Materials Generator](docs/practice-materials.md): Weak-key Chinese Shuangpin and programming symbol string synthesis.
+- [App Compatibility Matrix](docs/app-matrix.md): UIA commit fidelity across Windows editors, terminals, browsers, and chat clients.
+
+## Companion Web Trainer (Single-Install Option)
+
+- [KeyTrace Web & KeyTrace Suite (AGPL-3.0)](https://github.com/428581985-cyber/keytrace-web): Full adaptive web trainer for Chinese Shuangpin/Quanpin, English, Code, and Numbers, bundling `keytrace.exe` in a single Windows installer (`scripts/install-suite.ps1`).
