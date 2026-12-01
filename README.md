@@ -2,8 +2,10 @@
 
 > **Local-first global keystroke telemetry & typo-attribution engine for Windows** — captures real-world typing with Raw Input and UI Automation diffs, separates motor slips from structural rewording, and generates targeted drills completely offline.
 
-**English** · [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md) · 🌐 **[Official Website (keytrace.me)](https://keytrace.me)** · ⚡ **[Practice Online (app.keytrace.me)](https://app.keytrace.me)** · 💬 **[Issues](https://github.com/428581985-cyber/keytrace/issues)**
 
+[![Website](https://img.shields.io/badge/Website-keytrace.me-10b981.svg)](https://keytrace.me)
+[![Online App](https://img.shields.io/badge/Practice%20Online-app.keytrace.me-059669.svg)](https://app.keytrace.me)
 [![CI](https://github.com/428581985-cyber/keytrace/actions/workflows/ci.yml/badge.svg)](https://github.com/428581985-cyber/keytrace/actions/workflows/ci.yml)
 [![Release](https://github.com/428581985-cyber/keytrace/actions/workflows/release.yml/badge.svg)](https://github.com/428581985-cyber/keytrace/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
