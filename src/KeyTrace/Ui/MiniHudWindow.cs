@@ -17,10 +17,10 @@ namespace KeyTrace.Ui;
 /// </summary>
 internal sealed class MiniHudWindow : Window
 {
-    private const double ExpandedWidth = 396;
-    private const double ExpandedHeight = 68;
-    private const double CompactWidth = 296;
-    private const double CompactHeight = 36;
+    private const double ExpandedWidth = 312;
+    private const double ExpandedHeight = 56;
+    private const double CompactWidth = 248;
+    private const double CompactHeight = 32;
 
     private readonly Border _shell;
     private readonly Ellipse _statusDot;
@@ -69,8 +69,8 @@ internal sealed class MiniHudWindow : Window
 
         _statusDot = new Ellipse
         {
-            Width = 8,
-            Height = 8,
+            Width = 7,
+            Height = 7,
             Fill = DarkTheme.GreenBrush,
             VerticalAlignment = VerticalAlignment.Center,
         };
@@ -79,41 +79,41 @@ internal sealed class MiniHudWindow : Window
         {
             Text = "今日 0 键",
             FontFamily = DarkTheme.UiFont,
-            FontSize = 12,
+            FontSize = 11.5,
             FontWeight = FontWeights.SemiBold,
             Foreground = DarkTheme.TextBrush,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(8, 0, 0, 0),
+            Margin = new Thickness(6, 0, 0, 0),
         };
 
         _wpmText = new TextBlock
         {
             Text = "待机",
             FontFamily = DarkTheme.MonoFont,
-            FontSize = 12,
+            FontSize = 11.5,
             Foreground = DarkTheme.DimBrush,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(10, 0, 0, 0),
+            Margin = new Thickness(8, 0, 0, 0),
         };
 
         _appText = new TextBlock
         {
             Text = "",
             FontFamily = DarkTheme.MonoFont,
-            FontSize = 11,
+            FontSize = 10.5,
             Foreground = DarkTheme.FaintBrush,
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Right,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxWidth = 96,
-            Margin = new Thickness(8, 0, 0, 0),
+            MaxWidth = 76,
+            Margin = new Thickness(6, 0, 0, 0),
         };
 
         _correctionText = new TextBlock
         {
             Text = "",
             FontFamily = DarkTheme.MonoFont,
-            FontSize = 11.5,
+            FontSize = 11,
             FontWeight = FontWeights.SemiBold,
             Foreground = DarkTheme.AmberBrush,
         };
@@ -123,15 +123,15 @@ internal sealed class MiniHudWindow : Window
             Background = DarkTheme.AmberBgBrush,
             BorderBrush = DarkTheme.AmberBrush,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(9),
-            Padding = new Thickness(7, 1, 7, 1),
-            Margin = new Thickness(8, 0, 0, 0),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(6, 1, 6, 1),
+            Margin = new Thickness(6, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
             Visibility = Visibility.Collapsed,
             Child = _correctionText,
         };
 
-        Grid topRow = new() { Height = 30 };
+        Grid topRow = new() { Height = 24 };
         topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -154,14 +154,14 @@ internal sealed class MiniHudWindow : Window
         {
             Height = 1,
             Background = DarkTheme.BorderBrush,
-            Margin = new Thickness(0, 1, 0, 2),
+            Margin = new Thickness(0, 0, 0, 1),
         };
 
         _recognizedText = new TextBlock
         {
-            Text = "等待输入 · 实时识别字词与错键",
+            Text = "等待输入 · 实时识字与错键",
             FontFamily = DarkTheme.UiFont,
-            FontSize = 12.5,
+            FontSize = 11.5,
             FontWeight = FontWeights.SemiBold,
             Foreground = DarkTheme.DimBrush,
             VerticalAlignment = VerticalAlignment.Center,
@@ -172,11 +172,11 @@ internal sealed class MiniHudWindow : Window
         {
             Text = "",
             FontFamily = DarkTheme.UiFont,
-            FontSize = 11.5,
+            FontSize = 10.5,
             FontWeight = FontWeights.SemiBold,
             Foreground = DarkTheme.TextBrush,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxWidth = 228,
+            MaxWidth = 186,
         };
 
         _verdictPill = new Border
@@ -184,15 +184,15 @@ internal sealed class MiniHudWindow : Window
             Background = DarkTheme.ElevatedBrush,
             BorderBrush = DarkTheme.BorderStrongBrush,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(8, 2, 8, 2),
-            Margin = new Thickness(8, 0, 0, 0),
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(6, 1, 6, 1),
+            Margin = new Thickness(6, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
             Visibility = Visibility.Collapsed,
             Child = _verdictText,
         };
 
-        _detailRow = new Grid { Height = 28 };
+        _detailRow = new Grid { Height = 24 };
         _detailRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         _detailRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Grid.SetColumn(_recognizedText, 0);
@@ -216,8 +216,8 @@ internal sealed class MiniHudWindow : Window
             Background = pillBg,
             BorderBrush = DarkTheme.BorderStrongBrush,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(_expanded ? 12 : 18),
-            Padding = new Thickness(12, 2, 12, 2),
+            CornerRadius = new CornerRadius(_expanded ? 11 : 16),
+            Padding = new Thickness(10, 2, 10, 2),
             Cursor = Cursors.Hand,
             Effect = new DropShadowEffect
             {
@@ -328,7 +328,7 @@ internal sealed class MiniHudWindow : Window
         {
             _appText.Visibility = Visibility.Visible;
             _correctionBadge.Visibility = Visibility.Collapsed;
-            UpdateExpandedDetailRow(insight, paused, redact);
+            UpdateExpandedDetailRow(insight, paused, redact, isTyping: live.LiveWpm > 0);
         }
         else
         {
@@ -337,7 +337,7 @@ internal sealed class MiniHudWindow : Window
         }
     }
 
-    private void UpdateExpandedDetailRow(LiveHudInsight? insight, bool paused, bool redact)
+    private void UpdateExpandedDetailRow(LiveHudInsight? insight, bool paused, bool redact, bool isTyping)
     {
         if (paused)
         {
@@ -353,7 +353,9 @@ internal sealed class MiniHudWindow : Window
 
         if (insight is null)
         {
-            _recognizedText.Text = redact ? "识别明文已隐藏（仅统计按键）" : "等待输入 · 实时识别字词与错键";
+            _recognizedText.Text = redact
+                ? "识别明文已隐藏（仅统计按键）"
+                : (isTyping ? "按键监测中" : "等待输入 · 实时识字与错键");
             _recognizedText.Foreground = DarkTheme.DimBrush;
             _verdictPill.Visibility = Visibility.Collapsed;
             return;
@@ -368,7 +370,7 @@ internal sealed class MiniHudWindow : Window
         {
             _recognizedText.Text = !string.IsNullOrEmpty(insight.RecognizedText)
                 ? insight.RecognizedText
-                : "识别中...";
+                : string.Empty;
             _recognizedText.Foreground = insight.IsComposing ? DarkTheme.DimBrush : DarkTheme.TextBrush;
         }
 
@@ -474,7 +476,7 @@ internal sealed class MiniHudWindow : Window
     {
         Width = _expanded ? ExpandedWidth : CompactWidth;
         Height = _expanded ? ExpandedHeight : CompactHeight;
-        _shell.CornerRadius = new CornerRadius(_expanded ? 12 : 18);
+        _shell.CornerRadius = new CornerRadius(_expanded ? 11 : 16);
         Visibility detailVis = _expanded ? Visibility.Visible : Visibility.Collapsed;
         _detailDivider.Visibility = detailVis;
         _detailRow.Visibility = detailVis;

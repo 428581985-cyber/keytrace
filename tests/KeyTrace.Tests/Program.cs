@@ -1158,6 +1158,76 @@ internal static class Program
         True("两连退格详情展示完整词 keytrace 与 R→T",
             (snapRealB.HudInsight?.DetailText ?? "").Contains("keytrace", StringComparison.Ordinal)
             && (snapRealB.HudInsight?.DetailText ?? "").Contains("R→T", StringComparison.Ordinal));
+
+        LiveTelemetry nonTypingWpm = new();
+        long nt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        for (int i = 0; i < 10; i++)
+        {
+            nonTypingWpm.Observe(new KeyEvent
+            {
+                Ts = nt + i * 60L,
+                Ev = "kd",
+                Vk = 8,
+                Exe = "notepad",
+                Sid = "s-nt",
+            });
+        }
+
+        nonTypingWpm.Observe(new KeyEvent
+        {
+            Ts = nt + 10 * 60L,
+            Ev = "kd",
+            Vk = 46,
+            Exe = "notepad",
+            Sid = "s-nt",
+        });
+        nonTypingWpm.Observe(new KeyEvent
+        {
+            Ts = nt + 11 * 60L,
+            Ev = "kd",
+            Vk = 37,
+            Exe = "notepad",
+            Sid = "s-nt",
+        });
+
+        LiveTelemetrySnapshot snapNonTyping = nonTypingWpm.Snapshot(nt + 12 * 60L);
+        True("退格/Delete/方向键仍计入物理今日击键", snapNonTyping.TodayKeystrokes == 12);
+        True("连续退格/Delete/方向键不计入实时 WPM", snapNonTyping.LiveWpm == 0);
+
+        // 9) 跨应用切换隔离：在 Antigravity 上屏「个头」后切到不暴露文本的 Weixin，不应残留旧应用字词或错字标签
+        LiveTelemetry crossApp = new();
+        long ca = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 4_000;
+        crossApp.Observe(new KeyEvent { Ts = ca, Ev = "kd", Vk = 'G', Exe = "Antigravity.exe", Sid = "app-a" });
+        crossApp.Observe(new KeyEvent { Ts = ca + 80, Ev = "kd", Vk = 'E', Exe = "Antigravity.exe", Sid = "app-a" });
+        crossApp.Observe(new KeyEvent { Ts = ca + 300, Ev = "commit", Text = "个头", Keys = 4, Exe = "Antigravity.exe", Sid = "app-a" });
+
+        long wx = ca + 1_000;
+        crossApp.Observe(new KeyEvent { Ts = wx, Ev = "kd", Vk = 'D', Exe = "Weixin.exe", Sid = "app-b" });
+        crossApp.Observe(new KeyEvent { Ts = wx + 100, Ev = "kd", Vk = 'E', Exe = "Weixin.exe", Sid = "app-b" });
+        crossApp.Observe(new KeyEvent { Ts = wx + 200, Ev = "kd", Vk = 32, Exe = "Weixin.exe", Sid = "app-b" });
+
+        LiveTelemetrySnapshot snapAfterSwitch = crossApp.Snapshot(wx + 250);
+        Eq("切换前台程序后更新 CurrentExe 为 Weixin.exe", "Weixin.exe", snapAfterSwitch.CurrentExe);
+        True("切到微信后清除上一应用的旧字词与诊断", snapAfterSwitch.HudInsight is null);
+        True("切到微信后清除上一应用的纠错徽标", snapAfterSwitch.LastCorrectionCompact is null);
+
+        crossApp.Observe(new KeyEvent { Ts = wx + 500, Ev = "kd", Vk = 8, Exe = "Weixin.exe", Sid = "app-b" });
+        crossApp.Observe(new KeyEvent { Ts = wx + 620, Ev = "kd", Vk = 8, Exe = "Weixin.exe", Sid = "app-b" });
+        LiveTelemetrySnapshot snapWeixinBs = crossApp.Snapshot(wx + 660);
+        True("微信内连删退格归因为 Rewording", snapWeixinBs.HudInsight?.Kind == HudVerdictKind.Rewording);
+        True("微信内退格不再回显旧应用的「个头」", snapWeixinBs.HudInsight?.RecognizedText is null);
+        True("微信内连删详情包含连删 2 字",
+            (snapWeixinBs.HudInsight?.DetailText ?? "").Contains("连删 2 字", StringComparison.Ordinal));
+
+        // 10) 同应用跨会话（新 sid）退格不回显上一会话的旧上屏词
+        LiveTelemetry crossSid = new();
+        long cs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 3_000;
+        crossSid.Observe(new KeyEvent { Ts = cs, Ev = "kd", Vk = 'J', Exe = "Notepad.exe", Sid = "old-s" });
+        crossSid.Observe(new KeyEvent { Ts = cs + 200, Ev = "commit", Text = "旧词", Keys = 4, Exe = "Notepad.exe", Sid = "old-s" });
+        crossSid.Observe(new KeyEvent { Ts = cs + 1_000, Ev = "kd", Vk = 8, Exe = "Notepad.exe", Sid = "new-s" });
+        LiveTelemetrySnapshot snapNewSid = crossSid.Snapshot(cs + 1_050);
+        True("新会话退格归因为 Rewording", snapNewSid.HudInsight?.Kind == HudVerdictKind.Rewording);
+        True("新会话退格不回显旧会话「旧词」", snapNewSid.HudInsight?.RecognizedText is null);
     }
 
     private static void DesktopStatsServiceTests()

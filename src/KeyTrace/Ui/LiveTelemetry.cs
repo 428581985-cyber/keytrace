@@ -303,16 +303,17 @@ internal sealed class LiveTelemetry
                     return;
                 }
 
-                if (!string.IsNullOrEmpty(exe) && !string.Equals(exe, "keytrace", StringComparison.OrdinalIgnoreCase))
-                {
-                    _currentExe = exe;
-                }
+                SwitchActiveExeIfNeeded(exe);
 
                 _lastEventTs = Math.Max(_lastEventTs ?? 0, effectiveTs);
                 _liveKeyTimestamps.Add(effectiveTs);
                 _sessionKeystrokes++;
 
-                _windowTimestamps.Add(effectiveTs);
+                if (IsSpeedKey(vk))
+                {
+                    _windowTimestamps.Add(effectiveTs);
+                }
+
                 PruneWindow(effectiveTs);
 
                 TrackCorrection(effectiveTs, vk, mods, exe, sid);
@@ -332,10 +333,7 @@ internal sealed class LiveTelemetry
                     return;
                 }
 
-                if (!string.IsNullOrEmpty(exe) && !string.Equals(exe, "keytrace", StringComparison.OrdinalIgnoreCase))
-                {
-                    _currentExe = exe;
-                }
+                SwitchActiveExeIfNeeded(exe);
 
                 _lastEventTs = Math.Max(_lastEventTs ?? 0, effectiveTs);
                 _lastCompText = cleanComp;
@@ -375,10 +373,7 @@ internal sealed class LiveTelemetry
                     return;
                 }
 
-                if (!string.IsNullOrEmpty(exe) && !string.Equals(exe, "keytrace", StringComparison.OrdinalIgnoreCase))
-                {
-                    _currentExe = exe;
-                }
+                SwitchActiveExeIfNeeded(exe);
 
                 _lastEventTs = Math.Max(_lastEventTs ?? 0, effectiveTs);
                 PushFeed(new LiveFeedItem(
@@ -393,6 +388,43 @@ internal sealed class LiveTelemetry
                 UpdateHudInsightOnCommit(clean, keys.Value, effectiveTs, sid);
             }
         }
+    }
+
+    private void SwitchActiveExeIfNeeded(string exe)
+    {
+        if (string.IsNullOrEmpty(exe)
+            || string.Equals(exe, "unknown", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(exe, "keytrace", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(exe, "keytrace.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(_currentExe)
+            && !string.Equals(_currentExe, exe, StringComparison.OrdinalIgnoreCase))
+        {
+            // 跨应用切换时清空上一应用的文本上下文与诊断，防止旧应用字词泄露到不暴露文本的程序（如微信）
+            _wordChars.Clear();
+            _deletedByPos.Clear();
+            _bsRunCount = 0;
+            _pendingBsLongPause = false;
+            _wordHadTypoInCurrentRun = false;
+            _closedWordPendingCommit = false;
+            _pendingCorrection = null;
+            _lastTypableKey = null;
+            _recentKeyCorrection = null;
+            _pendingCharReplace = null;
+            _lastCommit = null;
+            _lastCompText = null;
+            _lastCompTs = null;
+            _lastCompSid = null;
+            _hudInsight = null;
+            _lastCorrectionText = null;
+            _lastCorrectionCompact = null;
+            _lastCorrectionTs = null;
+        }
+
+        _currentExe = exe;
     }
 
     private void TrackCorrection(long ts, int vk, int mods, string exe, string sid)
@@ -468,10 +500,10 @@ internal sealed class LiveTelemetry
                     _hudInsight = new LiveHudInsight(
                         Ts: ts,
                         Kind: HudVerdictKind.Rewording,
-                        RecognizedText: BuildRecognizedPreview(ts),
+                        RecognizedText: BuildRecognizedPreview(ts, sid),
                         ErrorTarget: null,
                         VerdictBadge: "已过滤",
-                        DetailText: $"连删 {_bsRunCount} 次 · 改措辞（不计弱键）",
+                        DetailText: $"连删 {_bsRunCount} 次 · 改措辞",
                         IsComposing: false,
                         RedactedDetailText: $"连删 {_bsRunCount} 次 · 改措辞（已过滤）");
                 }
@@ -482,10 +514,10 @@ internal sealed class LiveTelemetry
                     _hudInsight = new LiveHudInsight(
                         Ts: ts,
                         Kind: HudVerdictKind.Rewording,
-                        RecognizedText: BuildRecognizedPreview(ts),
+                        RecognizedText: BuildRecognizedPreview(ts, sid),
                         ErrorTarget: null,
                         VerdictBadge: "已过滤",
-                        DetailText: $"停顿 {pauseMs / 1000.0:0.1}s 后退格 · 改措辞",
+                        DetailText: $"停顿 {pauseMs / 1000.0:0.1}s · 改措辞",
                         IsComposing: false,
                         RedactedDetailText: $"停顿 {pauseMs / 1000.0:0.1}s 后退格 · 已过滤");
                 }
@@ -524,12 +556,12 @@ internal sealed class LiveTelemetry
                 _hudInsight = new LiveHudInsight(
                     Ts: ts,
                     Kind: HudVerdictKind.Rewording,
-                    RecognizedText: BuildRecognizedPreview(ts),
+                    RecognizedText: BuildRecognizedPreview(ts, sid),
                     ErrorTarget: null,
                     VerdictBadge: "已过滤",
                     DetailText: _bsRunCount > 1
-                        ? $"连删 {_bsRunCount} 字 · 改前文（不计弱键）"
-                        : "删改前文 · 不计错键",
+                        ? $"连删 {_bsRunCount} 字 · 改前文"
+                        : "删改前文 · 已过滤",
                     IsComposing: false,
                     RedactedDetailText: _bsRunCount > 1
                         ? $"连删 {_bsRunCount} 字 · 改前文"
@@ -595,7 +627,7 @@ internal sealed class LiveTelemetry
                         RecognizedText: TruncatePreview(_wordChars.ToString(), 14),
                         ErrorTarget: $"{deletedSlot.DeletedDisplay}→{displayKey}",
                         VerdictBadge: badge,
-                        DetailText: $"误按 {deletedSlot.DeletedDisplay}→{displayKey} · 计入弱键",
+                        DetailText: $"误按 {deletedSlot.DeletedDisplay}→{displayKey} · 弱键",
                         IsComposing: false,
                         RedactedDetailText: $"误按 {deletedSlot.DeletedDisplay}→{displayKey} · {badge}");
                 }
@@ -615,7 +647,7 @@ internal sealed class LiveTelemetry
                             RecognizedText: TruncatePreview(liveWord, 14),
                             ErrorTarget: $"{rc.DeletedDisplay}→{rc.RightDisplay}",
                             VerdictBadge: badge,
-                            DetailText: $"错词「{TruncatePreview(liveWord, 12)}」· 误按 {rc.DeletedDisplay}→{rc.RightDisplay}",
+                            DetailText: $"错词「{TruncatePreview(liveWord, 10)}」{rc.DeletedDisplay}→{rc.RightDisplay}",
                             IsComposing: false,
                             RedactedDetailText: $"误按 {rc.DeletedDisplay}→{rc.RightDisplay} · {badge}");
                     }
@@ -650,7 +682,7 @@ internal sealed class LiveTelemetry
                         RecognizedText: TruncatePreview(liveWord, 14),
                         ErrorTarget: $"{rc.DeletedDisplay}→{rc.RightDisplay}",
                         VerdictBadge: badge,
-                        DetailText: $"错词「{TruncatePreview(liveWord, 12)}」· 误按 {rc.DeletedDisplay}→{rc.RightDisplay}",
+                        DetailText: $"错词「{TruncatePreview(liveWord, 10)}」{rc.DeletedDisplay}→{rc.RightDisplay}",
                         IsComposing: false,
                         RedactedDetailText: $"误按 {rc.DeletedDisplay}→{rc.RightDisplay} · {badge}");
                 }
@@ -678,7 +710,7 @@ internal sealed class LiveTelemetry
                     RecognizedText: TruncatePreview(closedWord, 14),
                     ErrorTarget: $"{rc.DeletedDisplay}→{rc.RightDisplay}",
                     VerdictBadge: badge,
-                    DetailText: $"错词「{TruncatePreview(closedWord, 12)}」· 误按 {rc.DeletedDisplay}→{rc.RightDisplay}",
+                    DetailText: $"错词「{TruncatePreview(closedWord, 10)}」{rc.DeletedDisplay}→{rc.RightDisplay}",
                     IsComposing: false,
                     RedactedDetailText: $"误按 {rc.DeletedDisplay}→{rc.RightDisplay} · {badge}");
             }
@@ -717,7 +749,7 @@ internal sealed class LiveTelemetry
                 RecognizedText: displayRec,
                 ErrorTarget: $"{rep.DeletedFragment}→{replacementPreview}",
                 VerdictBadge: "选字错",
-                DetailText: $"改字「{rep.DeletedFragment}」→「{replacementPreview}」· 不计错键",
+                DetailText: $"改字「{rep.DeletedFragment}」→「{replacementPreview}」",
                 IsComposing: false,
                 RedactedDetailText: "选字替换 · 不计错键");
             _pendingCharReplace = null;
@@ -733,8 +765,8 @@ internal sealed class LiveTelemetry
                 char? wrongHanzi = TryLocateMistypedHanzi(clean, rc.RightChar, rc.KeyIndexInWord, rc.WordLenAtFix);
                 string badge = rc.IsAdjacent ? "相邻手滑" : "拼音错键";
                 string detail = wrongHanzi is char hz
-                    ? $"错字「{hz}」· 误按 {rc.DeletedDisplay}→{rc.RightDisplay}"
-                    : $"误按 {rc.DeletedDisplay}→{rc.RightDisplay}（{preview}）";
+                    ? $"错字「{hz}」{rc.DeletedDisplay}→{rc.RightDisplay}"
+                    : $"误按 {rc.DeletedDisplay}→{rc.RightDisplay}（{TruncatePreview(preview, 6)}）";
                 string target = wrongHanzi is char h ? h.ToString() : preview;
 
                 _hudInsight = new LiveHudInsight(
@@ -761,7 +793,7 @@ internal sealed class LiveTelemetry
                     RecognizedText: TruncatePreview(wordToken, 14),
                     ErrorTarget: wordToken,
                     VerdictBadge: badge,
-                    DetailText: $"错词「{TruncatePreview(wordToken, 14)}」· 误按 {rc.DeletedDisplay}→{rc.RightDisplay}",
+                    DetailText: $"错词「{TruncatePreview(wordToken, 10)}」{rc.DeletedDisplay}→{rc.RightDisplay}",
                     IsComposing: false,
                     RedactedDetailText: $"误按 {rc.DeletedDisplay}→{rc.RightDisplay} · {badge}");
 
@@ -805,21 +837,24 @@ internal sealed class LiveTelemetry
         _pendingCharReplace = null;
     }
 
-    private string? BuildRecognizedPreview(long nowTs)
+    private string? BuildRecognizedPreview(long nowTs, string sid)
     {
-        if (_wordChars.Length > 0)
+        if (_wordChars.Length > 0 && string.Equals(_wordSid, sid, StringComparison.Ordinal))
         {
             return TruncatePreview(_wordChars.ToString(), 14);
         }
 
         if (_lastCompText is { Length: > 0 } comp
+            && string.Equals(_lastCompSid, sid, StringComparison.Ordinal)
             && _lastCompTs is long cts
             && nowTs - cts <= PendingCorrectionCommitWindowMs)
         {
             return TruncatePreview(comp, 14);
         }
 
-        if (_lastCommit is { } lc)
+        if (_lastCommit is { } lc
+            && string.Equals(lc.Sid, sid, StringComparison.Ordinal)
+            && nowTs - lc.Ts <= HudInsightFreshMs)
         {
             string preview = TruncatePreview(lc.Text, 12);
             return lc.IsChinese ? $"「{preview}」" : preview;
@@ -982,6 +1017,9 @@ internal sealed class LiveTelemetry
             _feed.RemoveLast();
         }
     }
+
+    private static bool IsSpeedKey(int vk) =>
+        KeyCatalog.Role(vk) is KeyRole.Letter or KeyRole.Digit or KeyRole.Symbol or KeyRole.Space or KeyRole.Enter;
 
     private void PruneWindow(long now)
     {
