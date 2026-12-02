@@ -242,15 +242,13 @@ internal sealed class UiTextSampler : IDisposable
 
         // 纯 ASCII：可能是组字中的拼音，也可能是真的在打英文。
         // 挂起来，等它被汉字替换（丢弃）或者超时（认定为上屏）。
-        if (_pendingSince == DateTime.MinValue)
+        if (_pendingSince == DateTime.MinValue || !string.Equals(_pendingText, added, StringComparison.Ordinal))
         {
             _pendingSince = DateTime.UtcNow;
             _pendingText = added;
             Trace($"hold [{added}]");
             return;
         }
-
-        _pendingText = added;
 
         if ((DateTime.UtcNow - _pendingSince).TotalMilliseconds < AsciiHoldMs)
         {

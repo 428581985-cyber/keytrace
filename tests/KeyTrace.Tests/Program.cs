@@ -1228,6 +1228,48 @@ internal static class Program
         LiveTelemetrySnapshot snapNewSid = crossSid.Snapshot(cs + 1_050);
         True("新会话退格归因为 Rewording", snapNewSid.HudInsight?.Kind == HudVerdictKind.Rewording);
         True("新会话退格不回显旧会话「旧词」", snapNewSid.HudInsight?.RecognizedText is null);
+
+        // 11) 长英文词被中段拆成两段 commit（KeyTr / ace!!）时自动拼接，且错词高亮不带入末尾标点 !!
+        LiveTelemetry stitch = new();
+        long st = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 3_000;
+        foreach (char c in "KeyT")
+        {
+            st += 80;
+            stitch.Observe(new KeyEvent { Ts = st, Ev = "kd", Vk = char.ToUpperInvariant(c), Mods = char.IsUpper(c) ? 1 : 0, Exe = "Notepad.exe", Sid = "st1" });
+        }
+        st += 80;
+        stitch.Observe(new KeyEvent { Ts = st, Ev = "kd", Vk = 'E', Mods = 0, Exe = "Notepad.exe", Sid = "st1" }); // 误按 E
+        st += 90;
+        stitch.Observe(new KeyEvent { Ts = st, Ev = "kd", Vk = 8, Mods = 0, Exe = "Notepad.exe", Sid = "st1" });   // BS
+        st += 90;
+        stitch.Observe(new KeyEvent { Ts = st, Ev = "kd", Vk = 'R', Mods = 0, Exe = "Notepad.exe", Sid = "st1" }); // 改 R
+        st += 1_900;
+        stitch.Observe(new KeyEvent { Ts = st, Ev = "commit", Text = "KeyTr", Keys = 7, Exe = "Notepad.exe", Sid = "st1" });
+        foreach (char c in "ace")
+        {
+            st += 80;
+            stitch.Observe(new KeyEvent { Ts = st, Ev = "kd", Vk = char.ToUpperInvariant(c), Mods = 0, Exe = "Notepad.exe", Sid = "st1" });
+        }
+        st += 80;
+        stitch.Observe(new KeyEvent { Ts = st, Ev = "kd", Vk = 49, Mods = 1, Exe = "Notepad.exe", Sid = "st1" }); // !
+        st += 80;
+        stitch.Observe(new KeyEvent { Ts = st, Ev = "kd", Vk = 49, Mods = 1, Exe = "Notepad.exe", Sid = "st1" }); // !
+        st += 400;
+        stitch.Observe(new KeyEvent { Ts = st, Ev = "commit", Text = "ace!!", Keys = 5, Exe = "Notepad.exe", Sid = "st1" });
+
+        LiveTelemetrySnapshot snapStitch = stitch.Snapshot(st + 50);
+        Eq("中段拆词拼接完整展示 KeyTrace!!", "KeyTrace!!", snapStitch.HudInsight?.RecognizedText ?? "");
+        True("错词高亮不含末尾标点 !! 且保留 KeyTrace",
+            (snapStitch.HudInsight?.DetailText ?? "").Contains("错词「KeyTrace」", StringComparison.Ordinal)
+            && !(snapStitch.HudInsight?.DetailText ?? "").Contains("!!", StringComparison.Ordinal));
+
+        // 12) 纯流畅英文词被拆成 KeyTr / ace!! 时，CommitClean 也拼接成完整词 KeyTrace!!
+        LiveTelemetry stitchClean = new();
+        long scTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 2_000;
+        stitchClean.Observe(new KeyEvent { Ts = scTs, Ev = "commit", Text = "KeyTr", Keys = 5, Exe = "Notepad.exe", Sid = "st2" });
+        stitchClean.Observe(new KeyEvent { Ts = scTs + 500, Ev = "commit", Text = "ace!!", Keys = 5, Exe = "Notepad.exe", Sid = "st2" });
+        LiveTelemetrySnapshot snapStitchClean = stitchClean.Snapshot(scTs + 550);
+        Eq("流畅中段拆词拼接完整展示 KeyTrace!!", "KeyTrace!!", snapStitchClean.HudInsight?.RecognizedText ?? "");
     }
 
     private static void DesktopStatsServiceTests()

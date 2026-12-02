@@ -647,7 +647,7 @@ internal sealed class LiveTelemetry
                             RecognizedText: TruncatePreview(liveWord, 14),
                             ErrorTarget: $"{rc.DeletedDisplay}→{rc.RightDisplay}",
                             VerdictBadge: badge,
-                            DetailText: $"错词「{TruncatePreview(liveWord, 10)}」{rc.DeletedDisplay}→{rc.RightDisplay}",
+                            DetailText: $"错词「{TruncatePreview(CleanTypoWordToken(liveWord, rc.RightChar), 10)}」{rc.DeletedDisplay}→{rc.RightDisplay}",
                             IsComposing: false,
                             RedactedDetailText: $"误按 {rc.DeletedDisplay}→{rc.RightDisplay} · {badge}");
                     }
@@ -682,7 +682,7 @@ internal sealed class LiveTelemetry
                         RecognizedText: TruncatePreview(liveWord, 14),
                         ErrorTarget: $"{rc.DeletedDisplay}→{rc.RightDisplay}",
                         VerdictBadge: badge,
-                        DetailText: $"错词「{TruncatePreview(liveWord, 10)}」{rc.DeletedDisplay}→{rc.RightDisplay}",
+                        DetailText: $"错词「{TruncatePreview(CleanTypoWordToken(liveWord, rc.RightChar), 10)}」{rc.DeletedDisplay}→{rc.RightDisplay}",
                         IsComposing: false,
                         RedactedDetailText: $"误按 {rc.DeletedDisplay}→{rc.RightDisplay} · {badge}");
                 }
@@ -710,7 +710,7 @@ internal sealed class LiveTelemetry
                     RecognizedText: TruncatePreview(closedWord, 14),
                     ErrorTarget: $"{rc.DeletedDisplay}→{rc.RightDisplay}",
                     VerdictBadge: badge,
-                    DetailText: $"错词「{TruncatePreview(closedWord, 10)}」{rc.DeletedDisplay}→{rc.RightDisplay}",
+                    DetailText: $"错词「{TruncatePreview(CleanTypoWordToken(closedWord, rc.RightChar), 10)}」{rc.DeletedDisplay}→{rc.RightDisplay}",
                     IsComposing: false,
                     RedactedDetailText: $"误按 {rc.DeletedDisplay}→{rc.RightDisplay} · {badge}");
             }
@@ -734,7 +734,25 @@ internal sealed class LiveTelemetry
     private void UpdateHudInsightOnCommit(string clean, int keys, long ts, string sid)
     {
         bool isChinese = Attributor.IsChinese(clean);
-        string preview = TruncatePreview(clean, 14);
+        string stitchedClean = clean;
+        bool wasStitched = false;
+        if (!isChinese
+            && _lastCommit is { IsChinese: false } prevCommit
+            && string.Equals(prevCommit.Sid, sid, StringComparison.Ordinal)
+            && ts - prevCommit.Ts <= HudInsightFreshMs
+            && prevCommit.Text.Length > 0
+            && !char.IsWhiteSpace(prevCommit.Text[^1])
+            && clean.Length > 0
+            && !char.IsWhiteSpace(clean[0]))
+        {
+            stitchedClean = prevCommit.Text + clean;
+            wasStitched = true;
+        }
+
+        string previewSource = wasStitched
+            ? (stitchedClean.Length > 14 ? ExtractLastToken(stitchedClean, stitchedClean) : stitchedClean)
+            : clean;
+        string preview = TruncatePreview(previewSource, 14);
         string displayRec = isChinese ? $"「{preview}」" : preview;
 
         if (_pendingCharReplace is { } rep
@@ -785,15 +803,16 @@ internal sealed class LiveTelemetry
             {
                 string wordToken = _wordChars.Length > 0
                     ? _wordChars.ToString()
-                    : ExtractLastToken(clean, preview);
+                    : ExtractLastToken(stitchedClean, preview);
+                string typoWord = CleanTypoWordToken(wordToken, rc.RightChar);
                 string badge = _hudInsight?.VerdictBadge ?? (rc.IsAdjacent ? "相邻手滑" : "手滑误触");
                 _hudInsight = new LiveHudInsight(
                     Ts: ts,
                     Kind: HudVerdictKind.KeyTypo,
                     RecognizedText: TruncatePreview(wordToken, 14),
-                    ErrorTarget: wordToken,
+                    ErrorTarget: typoWord,
                     VerdictBadge: badge,
-                    DetailText: $"错词「{TruncatePreview(wordToken, 10)}」{rc.DeletedDisplay}→{rc.RightDisplay}",
+                    DetailText: $"错词「{TruncatePreview(typoWord, 10)}」{rc.DeletedDisplay}→{rc.RightDisplay}",
                     IsComposing: false,
                     RedactedDetailText: $"误按 {rc.DeletedDisplay}→{rc.RightDisplay} · {badge}");
 
@@ -825,7 +844,7 @@ internal sealed class LiveTelemetry
                 RedactedDetailText: $"流畅上屏 · {keys} 键");
         }
 
-        _lastCommit = (clean, isChinese, ts, sid);
+        _lastCommit = (stitchedClean, isChinese, ts, sid);
         if (isChinese)
         {
             _wordChars.Clear();
@@ -894,6 +913,28 @@ internal sealed class LiveTelemetry
         ch is >= 'a' and <= 'z' or >= 'A' and <= 'Z'
             ? char.ToUpperInvariant(ch).ToString()
             : ch.ToString();
+
+    private static string CleanTypoWordToken(string token, char? preserveRightChar = null)
+    {
+        if (string.IsNullOrEmpty(token))
+        {
+            return token;
+        }
+
+        int end = token.Length;
+        while (end > 0)
+        {
+            char c = token[end - 1];
+            if (c == preserveRightChar || (!char.IsPunctuation(c) && !char.IsSymbol(c)))
+            {
+                break;
+            }
+
+            end--;
+        }
+
+        return end > 0 ? token[..end] : token;
+    }
 
     private static string ExtractLastToken(string text, string fallback)
     {
