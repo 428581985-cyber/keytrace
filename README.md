@@ -28,6 +28,14 @@
 
 ---
 
+## Live Floating HUD & Attribution Demo
+
+<p align="center">
+  <img src="assets/demo-mini-hud.gif" alt="KeyTrace Floating Mini HUD live typo, thinking-pause, and rewording attribution demo" width="840" />
+</p>
+
+> Live floating HUD capturing real-world Notepad typing: highlights genuine slips (`错词「keytrace」R→A`), filters thinking pauses (`停顿 3.1s · 改措辞`) and multi-backspace edits (`连删 9 次 · 改措辞`), and returns to `✓ 流畅` without polluting weak-key stats.
+
 ## Why KeyTrace Exists
 
 Synthetic typing trainers (like `keybr.com` and typing speed tests) only observe you inside short, clean practice prompts. They miss what actually slows you down across 8 hours of IDE coding, chat, and Chinese Shuangpin/Pinyin prose:
