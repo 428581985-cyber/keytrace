@@ -1078,6 +1078,86 @@ internal static class Program
         True("流畅上屏识别为 CommitClean", snapClean.HudInsight?.Kind == HudVerdictKind.CommitClean);
         Eq("流畅上屏展示识别文字", "「今天天气不错」", snapClean.HudInsight?.RecognizedText ?? "");
         True("超过 10 秒空闲后 HudInsight 自动过期", hud.Snapshot(cleanTs + 12_000).HudInsight is null);
+
+        // 7) 复现真实场景 A：英文词中间触发 commit "hello keytt" 后立刻 BS 改 R，仍保留整词并识别 T→R
+        LiveTelemetry realA = new();
+        long ra = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 5_000;
+        foreach (char c in "hello")
+        {
+            ra += 120;
+            realA.Observe(new KeyEvent { Ts = ra, Ev = "kd", Vk = char.ToUpperInvariant(c), Mods = 0, Exe = "Notepad.exe", Sid = "r1" });
+        }
+        ra += 120;
+        realA.Observe(new KeyEvent { Ts = ra, Ev = "kd", Vk = 32, Mods = 0, Exe = "Notepad.exe", Sid = "r1" });
+        foreach (char c in "keytt")
+        {
+            ra += 120;
+            realA.Observe(new KeyEvent { Ts = ra, Ev = "kd", Vk = char.ToUpperInvariant(c), Mods = 0, Exe = "Notepad.exe", Sid = "r1" });
+        }
+        ra += 300;
+        realA.Observe(new KeyEvent { Ts = ra, Ev = "commit", Text = "hello keytt", Keys = 11, Exe = "Notepad.exe", Sid = "r1" });
+        ra += 105;
+        realA.Observe(new KeyEvent { Ts = ra, Ev = "kd", Vk = 8, Mods = 0, Exe = "Notepad.exe", Sid = "r1" });
+        foreach (char c in "race")
+        {
+            ra += 150;
+            realA.Observe(new KeyEvent { Ts = ra, Ev = "kd", Vk = char.ToUpperInvariant(c), Mods = 0, Exe = "Notepad.exe", Sid = "r1" });
+        }
+        ra += 1_000;
+        realA.Observe(new KeyEvent { Ts = ra, Ev = "commit", Text = "race", Keys = 5, Exe = "Notepad.exe", Sid = "r1" });
+
+        LiveTelemetrySnapshot snapRealA = realA.Snapshot(ra + 50);
+        True("中段 ASCII 上屏后退格仍识别为 KeyTypo", snapRealA.HudInsight?.Kind == HudVerdictKind.KeyTypo);
+        Eq("中段 ASCII 上屏紧凑徽标正确", "误 T→R", snapRealA.LastCorrectionCompact ?? "");
+        True("中段 ASCII 上屏保留完整单词 keytrace 与 T→R",
+            (snapRealA.HudInsight?.DetailText ?? "").Contains("keytrace", StringComparison.Ordinal)
+            && (snapRealA.HudInsight?.DetailText ?? "").Contains("T→R", StringComparison.Ordinal));
+
+        // 8) 复现真实场景 B：两连退格纠错 hello ke -> commit -> y r r -> BS BS -> t r a -> commit "ytra" -> c e
+        LiveTelemetry realB = new();
+        long rb = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 5_000;
+        foreach (char c in "hello")
+        {
+            rb += 120;
+            realB.Observe(new KeyEvent { Ts = rb, Ev = "kd", Vk = char.ToUpperInvariant(c), Mods = 0, Exe = "Notepad.exe", Sid = "r2" });
+        }
+        rb += 120;
+        realB.Observe(new KeyEvent { Ts = rb, Ev = "kd", Vk = 32, Mods = 0, Exe = "Notepad.exe", Sid = "r2" });
+        foreach (char c in "ke")
+        {
+            rb += 120;
+            realB.Observe(new KeyEvent { Ts = rb, Ev = "kd", Vk = char.ToUpperInvariant(c), Mods = 0, Exe = "Notepad.exe", Sid = "r2" });
+        }
+        rb += 500;
+        realB.Observe(new KeyEvent { Ts = rb, Ev = "commit", Text = "hello ke", Keys = 8, Exe = "Notepad.exe", Sid = "r2" });
+        foreach (char c in "yrr")
+        {
+            rb += 200;
+            realB.Observe(new KeyEvent { Ts = rb, Ev = "kd", Vk = char.ToUpperInvariant(c), Mods = 0, Exe = "Notepad.exe", Sid = "r2" });
+        }
+        rb += 350;
+        realB.Observe(new KeyEvent { Ts = rb, Ev = "kd", Vk = 8, Mods = 0, Exe = "Notepad.exe", Sid = "r2" });
+        rb += 450;
+        realB.Observe(new KeyEvent { Ts = rb, Ev = "kd", Vk = 8, Mods = 0, Exe = "Notepad.exe", Sid = "r2" });
+        foreach (char c in "tra")
+        {
+            rb += 200;
+            realB.Observe(new KeyEvent { Ts = rb, Ev = "kd", Vk = char.ToUpperInvariant(c), Mods = 0, Exe = "Notepad.exe", Sid = "r2" });
+        }
+        rb += 450;
+        realB.Observe(new KeyEvent { Ts = rb, Ev = "commit", Text = "ytra", Keys = 8, Exe = "Notepad.exe", Sid = "r2" });
+        foreach (char c in "ce")
+        {
+            rb += 160;
+            realB.Observe(new KeyEvent { Ts = rb, Ev = "kd", Vk = char.ToUpperInvariant(c), Mods = 0, Exe = "Notepad.exe", Sid = "r2" });
+        }
+
+        LiveTelemetrySnapshot snapRealB = realB.Snapshot(rb + 50);
+        True("两连退格纠错不被后续附带重打覆盖", snapRealB.HudInsight?.Kind == HudVerdictKind.KeyTypo);
+        Eq("两连退格捕获根因 R→T", "误 R→T", snapRealB.LastCorrectionCompact ?? "");
+        True("两连退格详情展示完整词 keytrace 与 R→T",
+            (snapRealB.HudInsight?.DetailText ?? "").Contains("keytrace", StringComparison.Ordinal)
+            && (snapRealB.HudInsight?.DetailText ?? "").Contains("R→T", StringComparison.Ordinal));
     }
 
     private static void DesktopStatsServiceTests()

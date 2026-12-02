@@ -80,6 +80,7 @@ internal sealed class LiveTelemetry
     private readonly List<long> _liveKeyTimestamps = [];
     private readonly LinkedList<LiveFeedItem> _feed = new();
     private readonly StringBuilder _wordChars = new(MaxWordBufferChars);
+    private readonly Dictionary<int, (char DeletedChar, string DeletedDisplay, long BsTs, int RunLen)> _deletedByPos = [];
 
     private DateOnly _currentDay = DateOnly.FromDateTime(DateTime.Now);
     private long _seededTodayBase;
@@ -93,6 +94,8 @@ internal sealed class LiveTelemetry
     private int _bsRunCount;
     private long _bsLastTs;
     private bool _pendingBsLongPause;
+    private bool _wordHadTypoInCurrentRun;
+    private bool _closedWordPendingCommit;
 
     private (char KeyChar, string Display, long Ts, string Sid)? _lastTypableKey;
     private (char DeletedChar, string DeletedDisplay, long BsTs, string Sid, int BsCount)? _pendingCorrection;
@@ -397,9 +400,12 @@ internal sealed class LiveTelemetry
         if (!string.Equals(_wordSid, sid, StringComparison.Ordinal))
         {
             _wordChars.Clear();
+            _deletedByPos.Clear();
             _wordSid = sid;
             _bsRunCount = 0;
             _pendingBsLongPause = false;
+            _wordHadTypoInCurrentRun = false;
+            _closedWordPendingCommit = false;
             _pendingCorrection = null;
             _lastTypableKey = null;
             _pendingCharReplace = null;
@@ -407,6 +413,7 @@ internal sealed class LiveTelemetry
 
         if (vk == VkBackspace)
         {
+            _closedWordPendingCommit = false;
             long? iki = _lastTypingKeyTs is long prevTypingTs && ts > prevTypingTs
                 ? ts - prevTypingTs
                 : null;
@@ -425,7 +432,9 @@ internal sealed class LiveTelemetry
 
             if (_wordChars.Length > 0)
             {
-                _wordChars.Remove(_wordChars.Length - 1, 1);
+                int poppedIndex = _wordChars.Length - 1;
+                char poppedChar = _wordChars[poppedIndex];
+                _wordChars.Remove(poppedIndex, 1);
 
                 if (_lastTypableKey is { } prev && prev.Sid == sid && ts - prev.Ts <= CorrectionWindowMs)
                 {
@@ -441,10 +450,21 @@ internal sealed class LiveTelemetry
                     _pendingCorrection = null;
                 }
 
+                if (_bsRunCount <= MaxTypoBackspaces && !_pendingBsLongPause)
+                {
+                    _deletedByPos[poppedIndex] = (poppedChar, FormatCharDisplay(poppedChar), ts, _bsRunCount);
+                }
+                else if (_pendingBsLongPause)
+                {
+                    _deletedByPos.Clear();
+                }
+
                 if (_bsRunCount > MaxTypoBackspaces)
                 {
+                    _deletedByPos.Clear();
                     _pendingCorrection = null;
                     _recentKeyCorrection = null;
+                    _wordHadTypoInCurrentRun = false;
                     _hudInsight = new LiveHudInsight(
                         Ts: ts,
                         Kind: HudVerdictKind.Rewording,
@@ -457,6 +477,8 @@ internal sealed class LiveTelemetry
                 }
                 else if (_bsRunCount == 1 && _pendingBsLongPause && iki is long pauseMs)
                 {
+                    _deletedByPos.Clear();
+                    _wordHadTypoInCurrentRun = false;
                     _hudInsight = new LiveHudInsight(
                         Ts: ts,
                         Kind: HudVerdictKind.Rewording,
@@ -474,9 +496,11 @@ internal sealed class LiveTelemetry
                 && lc.Text.Length > 0
                 && _bsRunCount <= lc.Text.Length)
             {
+                _deletedByPos.Clear();
                 _pendingCorrection = null;
                 _lastTypableKey = null;
                 _recentKeyCorrection = null;
+                _wordHadTypoInCurrentRun = false;
                 int delCount = Math.Min(_bsRunCount, lc.Text.Length);
                 string deletedFrag = lc.Text[^delCount..];
                 _pendingCharReplace = (lc.Text, deletedFrag, delCount, ts, sid);
@@ -492,9 +516,11 @@ internal sealed class LiveTelemetry
             }
             else
             {
+                _deletedByPos.Clear();
                 _pendingCorrection = null;
                 _lastTypableKey = null;
                 _pendingCharReplace = null;
+                _wordHadTypoInCurrentRun = false;
                 _hudInsight = new LiveHudInsight(
                     Ts: ts,
                     Kind: HudVerdictKind.Rewording,
@@ -515,35 +541,27 @@ internal sealed class LiveTelemetry
 
         if (TryTypableChar(vk, mods, out char typedChar, out string displayKey))
         {
+            if (_closedWordPendingCommit)
+            {
+                // 用户在空格之后敲了新词的首键，上一词已彻底结束
+                _recentKeyCorrection = null;
+                _closedWordPendingCommit = false;
+                _wordHadTypoInCurrentRun = false;
+                _deletedByPos.Clear();
+            }
+
+            int bsRunLenBeforeKey = _bsRunCount;
             _bsRunCount = 0;
             int keyIdx = _wordChars.Length;
 
-            if (_pendingCorrection is { } pending
-                && pending.BsCount == 1
-                && pending.Sid == sid
-                && ts - pending.BsTs <= CorrectionWindowMs)
+            if (_deletedByPos.Remove(keyIdx, out var deletedSlot)
+                && ts - deletedSlot.BsTs <= CorrectionWindowMs
+                && !_pendingBsLongPause)
             {
-                if (string.Equals(pending.DeletedDisplay, displayKey, StringComparison.Ordinal))
+                if (!string.Equals(deletedSlot.DeletedDisplay, displayKey, StringComparison.Ordinal))
                 {
-                    AppendWordChar(typedChar);
-                    _hudInsight = new LiveHudInsight(
-                        Ts: ts,
-                        Kind: HudVerdictKind.Rewording,
-                        RecognizedText: TruncatePreview(_wordChars.ToString(), 14),
-                        ErrorTarget: null,
-                        VerdictBadge: "已过滤",
-                        DetailText: $"重按 {displayKey} · 非错键",
-                        IsComposing: false,
-                        RedactedDetailText: $"重按 {displayKey} · 已过滤");
-                }
-                else if (_pendingBsLongPause)
-                {
-                    AppendWordChar(typedChar);
-                }
-                else
-                {
-                    _lastCorrectionText = $"误 {pending.DeletedDisplay} → {displayKey}";
-                    _lastCorrectionCompact = $"误 {pending.DeletedDisplay}→{displayKey}";
+                    _lastCorrectionText = $"误 {deletedSlot.DeletedDisplay} → {displayKey}";
+                    _lastCorrectionCompact = $"误 {deletedSlot.DeletedDisplay}→{displayKey}";
                     _lastCorrectionTs = ts;
                     PushFeed(new LiveFeedItem(
                         Ts: ts,
@@ -551,15 +569,17 @@ internal sealed class LiveTelemetry
                         Kind: "correction",
                         Text: null,
                         Keys: 1,
-                        WrongKey: pending.DeletedDisplay,
+                        WrongKey: deletedSlot.DeletedDisplay,
                         RightKey: displayKey));
 
                     AppendWordChar(typedChar);
-                    bool adjacent = KeyCatalog.AreAdjacent(pending.DeletedChar, typedChar);
-                    string badge = adjacent ? "相邻手滑" : "错键纠错";
+                    bool adjacent = KeyCatalog.AreAdjacent(deletedSlot.DeletedChar, typedChar);
+                    string badge = bsRunLenBeforeKey > 1 || deletedSlot.RunLen > 1
+                        ? "回删纠错"
+                        : (adjacent ? "相邻手滑" : "错键纠错");
                     _recentKeyCorrection = (
-                        pending.DeletedChar,
-                        pending.DeletedDisplay,
+                        deletedSlot.DeletedChar,
+                        deletedSlot.DeletedDisplay,
                         typedChar,
                         displayKey,
                         adjacent,
@@ -567,21 +587,73 @@ internal sealed class LiveTelemetry
                         sid,
                         keyIdx,
                         _wordChars.Length);
+                    _wordHadTypoInCurrentRun = true;
 
                     _hudInsight = new LiveHudInsight(
                         Ts: ts,
                         Kind: HudVerdictKind.KeyTypo,
                         RecognizedText: TruncatePreview(_wordChars.ToString(), 14),
-                        ErrorTarget: $"{pending.DeletedDisplay}→{displayKey}",
+                        ErrorTarget: $"{deletedSlot.DeletedDisplay}→{displayKey}",
                         VerdictBadge: badge,
-                        DetailText: $"误按 {pending.DeletedDisplay}→{displayKey} · 计入弱键",
+                        DetailText: $"误按 {deletedSlot.DeletedDisplay}→{displayKey} · 计入弱键",
                         IsComposing: false,
-                        RedactedDetailText: $"误按 {pending.DeletedDisplay}→{displayKey} · {badge}");
+                        RedactedDetailText: $"误按 {deletedSlot.DeletedDisplay}→{displayKey} · {badge}");
+                }
+                else
+                {
+                    AppendWordChar(typedChar);
+                    if (_wordHadTypoInCurrentRun
+                        && _recentKeyCorrection is { } rc
+                        && rc.Sid == sid)
+                    {
+                        string liveWord = _wordChars.ToString();
+                        _recentKeyCorrection = rc with { WordLenAtFix = liveWord.Length };
+                        string badge = _hudInsight?.VerdictBadge ?? (rc.IsAdjacent ? "相邻手滑" : "错键纠错");
+                        _hudInsight = new LiveHudInsight(
+                            Ts: ts,
+                            Kind: HudVerdictKind.KeyTypo,
+                            RecognizedText: TruncatePreview(liveWord, 14),
+                            ErrorTarget: $"{rc.DeletedDisplay}→{rc.RightDisplay}",
+                            VerdictBadge: badge,
+                            DetailText: $"错词「{TruncatePreview(liveWord, 12)}」· 误按 {rc.DeletedDisplay}→{rc.RightDisplay}",
+                            IsComposing: false,
+                            RedactedDetailText: $"误按 {rc.DeletedDisplay}→{rc.RightDisplay} · {badge}");
+                    }
+                    else if (_deletedByPos.Count == 0)
+                    {
+                        _hudInsight = new LiveHudInsight(
+                            Ts: ts,
+                            Kind: HudVerdictKind.Rewording,
+                            RecognizedText: TruncatePreview(_wordChars.ToString(), 14),
+                            ErrorTarget: null,
+                            VerdictBadge: "已过滤",
+                            DetailText: $"重按 {displayKey} · 非错键",
+                            IsComposing: false,
+                            RedactedDetailText: $"重按 {displayKey} · 已过滤");
+                    }
                 }
             }
             else
             {
                 AppendWordChar(typedChar);
+                if (_wordHadTypoInCurrentRun
+                    && _recentKeyCorrection is { } rc
+                    && rc.Sid == sid
+                    && ts - rc.Ts <= PendingCorrectionCommitWindowMs)
+                {
+                    string liveWord = _wordChars.ToString();
+                    _recentKeyCorrection = rc with { WordLenAtFix = liveWord.Length };
+                    string badge = _hudInsight?.VerdictBadge ?? (rc.IsAdjacent ? "相邻手滑" : "错键纠错");
+                    _hudInsight = new LiveHudInsight(
+                        Ts: ts,
+                        Kind: HudVerdictKind.KeyTypo,
+                        RecognizedText: TruncatePreview(liveWord, 14),
+                        ErrorTarget: $"{rc.DeletedDisplay}→{rc.RightDisplay}",
+                        VerdictBadge: badge,
+                        DetailText: $"错词「{TruncatePreview(liveWord, 12)}」· 误按 {rc.DeletedDisplay}→{rc.RightDisplay}",
+                        IsComposing: false,
+                        RedactedDetailText: $"误按 {rc.DeletedDisplay}→{rc.RightDisplay} · {badge}");
+                }
             }
 
             _pendingCorrection = null;
@@ -594,11 +666,12 @@ internal sealed class LiveTelemetry
         // 空格 / 回车 / 导航等功能键结束当前输入词
         if ((vk == 32 || vk == 13) && _wordChars.Length > 0)
         {
-            if (_recentKeyCorrection is { } rc && rc.Sid == sid && ts - rc.Ts <= CorrectionWindowMs)
+            if (_recentKeyCorrection is { } rc && rc.Sid == sid && ts - rc.Ts <= PendingCorrectionCommitWindowMs)
             {
                 string closedWord = _wordChars.ToString();
                 _recentKeyCorrection = rc with { WordLenAtFix = closedWord.Length };
-                string badge = rc.IsAdjacent ? "相邻手滑" : "错键纠错";
+                _closedWordPendingCommit = true;
+                string badge = _hudInsight?.VerdictBadge ?? (rc.IsAdjacent ? "相邻手滑" : "错键纠错");
                 _hudInsight = new LiveHudInsight(
                     Ts: ts,
                     Kind: HudVerdictKind.KeyTypo,
@@ -613,9 +686,13 @@ internal sealed class LiveTelemetry
         else if (KeyCatalog.Role(vk) == KeyRole.Navigate)
         {
             _pendingCharReplace = null;
+            _recentKeyCorrection = null;
+            _closedWordPendingCommit = false;
         }
 
         _wordChars.Clear();
+        _deletedByPos.Clear();
+        _wordHadTypoInCurrentRun = false;
         _lastTypableKey = null;
         _pendingCorrection = null;
         _bsRunCount = 0;
@@ -645,6 +722,7 @@ internal sealed class LiveTelemetry
                 RedactedDetailText: "选字替换 · 不计错键");
             _pendingCharReplace = null;
             _recentKeyCorrection = null;
+            _closedWordPendingCommit = false;
         }
         else if (_recentKeyCorrection is { } rc
             && rc.Sid == sid
@@ -668,23 +746,39 @@ internal sealed class LiveTelemetry
                     DetailText: detail,
                     IsComposing: false,
                     RedactedDetailText: $"误按 {rc.DeletedDisplay}→{rc.RightDisplay} · {badge}");
+                _recentKeyCorrection = null;
+                _closedWordPendingCommit = false;
             }
             else
             {
-                string wordToken = ExtractLastToken(clean, preview);
-                string badge = rc.IsAdjacent ? "相邻手滑" : "手滑误触";
+                string wordToken = _wordChars.Length > 0
+                    ? _wordChars.ToString()
+                    : ExtractLastToken(clean, preview);
+                string badge = _hudInsight?.VerdictBadge ?? (rc.IsAdjacent ? "相邻手滑" : "手滑误触");
                 _hudInsight = new LiveHudInsight(
                     Ts: ts,
                     Kind: HudVerdictKind.KeyTypo,
-                    RecognizedText: displayRec,
+                    RecognizedText: TruncatePreview(wordToken, 14),
                     ErrorTarget: wordToken,
                     VerdictBadge: badge,
                     DetailText: $"错词「{TruncatePreview(wordToken, 14)}」· 误按 {rc.DeletedDisplay}→{rc.RightDisplay}",
                     IsComposing: false,
                     RedactedDetailText: $"误按 {rc.DeletedDisplay}→{rc.RightDisplay} · {badge}");
-            }
 
-            _recentKeyCorrection = null;
+                // 词还没打完（尚未按空格/换行）时不提前消掉错词关联，后面继续补字母可拼全整词
+                if (_wordChars.Length == 0 || _closedWordPendingCommit)
+                {
+                    _recentKeyCorrection = null;
+                    _closedWordPendingCommit = false;
+                }
+            }
+        }
+        else if (!isChinese
+            && _wordHadTypoInCurrentRun
+            && _hudInsight is { Kind: HudVerdictKind.KeyTypo } activeTypo
+            && ts - activeTypo.Ts <= PendingCorrectionCommitWindowMs)
+        {
+            // 中段 ASCII 上屏不降级成"流畅上屏"，保留当前错词诊断
         }
         else
         {
@@ -700,7 +794,14 @@ internal sealed class LiveTelemetry
         }
 
         _lastCommit = (clean, isChinese, ts, sid);
-        _wordChars.Clear();
+        if (isChinese)
+        {
+            _wordChars.Clear();
+            _deletedByPos.Clear();
+            _wordHadTypoInCurrentRun = false;
+            _closedWordPendingCommit = false;
+        }
+
         _pendingCharReplace = null;
     }
 
