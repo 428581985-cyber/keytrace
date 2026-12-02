@@ -19,6 +19,7 @@ internal sealed class UserConfig
     };
 
     public bool ShowMiniHud { get; set; }
+    public bool MiniHudExpanded { get; set; } = true;
     public double? MiniHudLeft { get; set; }
     public double? MiniHudTop { get; set; }
     public bool HideLiveText { get; set; }
@@ -78,6 +79,7 @@ internal sealed class UserConfig
     public UserConfig Clone() => new()
     {
         ShowMiniHud = ShowMiniHud,
+        MiniHudExpanded = MiniHudExpanded,
         MiniHudLeft = MiniHudLeft,
         MiniHudTop = MiniHudTop,
         HideLiveText = HideLiveText,

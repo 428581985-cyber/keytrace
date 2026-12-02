@@ -645,6 +645,7 @@ internal static class Program
         {
             UserConfig def = UserConfig.Load(dir);
             False("默认关闭悬浮条", def.ShowMiniHud);
+            True("默认展开悬浮条识别详情", def.MiniHudExpanded);
             True("默认开启 UIA 文本采集", def.CaptureText);
             False("默认显示明文", def.HideLiveText);
             True("默认不配置网页练习地址（与外部网页解耦）", def.WebPracticeUrl is null && !def.HasWebPracticeUrl);
@@ -654,6 +655,7 @@ internal static class Program
             UserConfig custom = new()
             {
                 ShowMiniHud = true,
+                MiniHudExpanded = false,
                 MiniHudLeft = 320,
                 MiniHudTop = 180,
                 HideLiveText = true,
@@ -666,6 +668,7 @@ internal static class Program
 
             UserConfig reloaded = UserConfig.Load(dir);
             True("悬浮条状态往返", reloaded.ShowMiniHud);
+            False("悬浮条展开状态往返", reloaded.MiniHudExpanded);
             True("坐标往返", Math.Abs((reloaded.MiniHudLeft ?? 0) - 320) < 0.1 && Math.Abs((reloaded.MiniHudTop ?? 0) - 180) < 0.1);
             True("隐私模式往返", reloaded.HideLiveText);
             False("纯键码开关往返", reloaded.CaptureText);
@@ -694,6 +697,7 @@ internal static class Program
             File.WriteAllText(UserConfig.FilePath(dir), "{ not valid json !!!");
             UserConfig broken = UserConfig.Load(dir);
             False("损坏 JSON 回落默认悬浮条设置", broken.ShowMiniHud);
+            True("损坏 JSON 回落默认展开悬浮条", broken.MiniHudExpanded);
             True("损坏 JSON 回落默认开启文本采集", broken.CaptureText);
             True("损坏 JSON 回落默认无网页地址", broken.WebPracticeUrl is null);
         }
@@ -966,6 +970,109 @@ internal static class Program
         Eq("Seed 截断后总计数不重复累计", "51", hAfterSeed.TodayKeystrokes.ToString());
         Eq("Seed 截断点之前的 10 时增量清零", "0", hAfterSeed.LiveHourlyDelta[10].ToString());
         Eq("Seed 截断点之后的 14 时增量保留", "1", hAfterSeed.LiveHourlyDelta[14].ToString());
+
+        // 悬浮窗实时识别 + 归因诊断测试
+        LiveTelemetry hud = new();
+        long hts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 20_000;
+
+        // 1) 双拼错字精确定位：n i h v -> Backspace -> c -> Space -> commit "你好"
+        hud.Observe(new KeyEvent { Ts = hts, Ev = "kd", Vk = 'N', Mods = 0, Exe = "wechat.exe", Sid = "h1" });
+        hud.Observe(new KeyEvent { Ts = hts + 90, Ev = "kd", Vk = 'I', Mods = 0, Exe = "wechat.exe", Sid = "h1" });
+        hud.Observe(new KeyEvent { Ts = hts + 180, Ev = "kd", Vk = 'H', Mods = 0, Exe = "wechat.exe", Sid = "h1" });
+        hud.Observe(new KeyEvent { Ts = hts + 270, Ev = "kd", Vk = 'V', Mods = 0, Exe = "wechat.exe", Sid = "h1" });
+        hud.Observe(new KeyEvent { Ts = hts + 390, Ev = "kd", Vk = 8, Mods = 0, Exe = "wechat.exe", Sid = "h1" });
+        hud.Observe(new KeyEvent { Ts = hts + 510, Ev = "kd", Vk = 'C', Mods = 0, Exe = "wechat.exe", Sid = "h1" });
+        hud.Observe(new KeyEvent { Ts = hts + 620, Ev = "kd", Vk = 32, Mods = 0, Exe = "wechat.exe", Sid = "h1" });
+        hud.Observe(new KeyEvent { Ts = hts + 900, Ev = "commit", Text = "你好", Keys = 7, Exe = "wechat.exe", Sid = "h1" });
+
+        LiveTelemetrySnapshot snapSpTypo = hud.Snapshot(hts + 950);
+        True("双拼错字识别为 KeyTypo", snapSpTypo.HudInsight?.Kind == HudVerdictKind.KeyTypo);
+        Eq("双拼识别展示上屏汉字", "「你好」", snapSpTypo.HudInsight?.RecognizedText ?? "");
+        Eq("双拼精准定位错字为「好」", "好", snapSpTypo.HudInsight?.ErrorTarget ?? "");
+        True("双拼诊断明细包含错字与误按键",
+            (snapSpTypo.HudInsight?.DetailText ?? "").Contains("错字「好」", StringComparison.Ordinal)
+            && (snapSpTypo.HudInsight?.DetailText ?? "").Contains("V→C", StringComparison.Ordinal));
+        True("隐私脱敏文案不包含上屏汉字",
+            !(snapSpTypo.HudInsight?.RedactedDetailText ?? "").Contains("你好", StringComparison.Ordinal)
+            && !(snapSpTypo.HudInsight?.RedactedDetailText ?? "").Contains("好", StringComparison.Ordinal));
+
+        // 2) 全拼错字精确定位：n i h a p -> Backspace -> o -> commit "你好"
+        long qts = hts + 2_000;
+        hud.Observe(new KeyEvent { Ts = qts, Ev = "kd", Vk = 'N', Mods = 0, Exe = "wechat.exe", Sid = "h1" });
+        hud.Observe(new KeyEvent { Ts = qts + 80, Ev = "kd", Vk = 'I', Mods = 0, Exe = "wechat.exe", Sid = "h1" });
+        hud.Observe(new KeyEvent { Ts = qts + 160, Ev = "kd", Vk = 'H', Mods = 0, Exe = "wechat.exe", Sid = "h1" });
+        hud.Observe(new KeyEvent { Ts = qts + 240, Ev = "kd", Vk = 'A', Mods = 0, Exe = "wechat.exe", Sid = "h1" });
+        hud.Observe(new KeyEvent { Ts = qts + 320, Ev = "kd", Vk = 'P', Mods = 0, Exe = "wechat.exe", Sid = "h1" });
+        hud.Observe(new KeyEvent { Ts = qts + 420, Ev = "kd", Vk = 8, Mods = 0, Exe = "wechat.exe", Sid = "h1" });
+        hud.Observe(new KeyEvent { Ts = qts + 520, Ev = "kd", Vk = 'O', Mods = 0, Exe = "wechat.exe", Sid = "h1" });
+        hud.Observe(new KeyEvent { Ts = qts + 620, Ev = "kd", Vk = 32, Mods = 0, Exe = "wechat.exe", Sid = "h1" });
+        hud.Observe(new KeyEvent { Ts = qts + 850, Ev = "commit", Text = "你好", Keys = 8, Exe = "wechat.exe", Sid = "h1" });
+
+        LiveTelemetrySnapshot snapQpTypo = hud.Snapshot(qts + 900);
+        Eq("全拼精准定位错字为「好」", "好", snapQpTypo.HudInsight?.ErrorTarget ?? "");
+        True("全拼诊断明细包含 P→O", (snapQpTypo.HudInsight?.DetailText ?? "").Contains("P→O", StringComparison.Ordinal));
+
+        // 3) 中文选字错后删改重打：commit "意思" -> Backspace -> commit "式"
+        long selTs = qts + 2_000;
+        hud.Observe(new KeyEvent { Ts = selTs, Ev = "commit", Text = "意思", Keys = 5, Exe = "wechat.exe", Sid = "h1" });
+        hud.Observe(new KeyEvent { Ts = selTs + 400, Ev = "kd", Vk = 8, Mods = 0, Exe = "wechat.exe", Sid = "h1" });
+        hud.Observe(new KeyEvent { Ts = selTs + 800, Ev = "commit", Text = "式", Keys = 3, Exe = "wechat.exe", Sid = "h1" });
+        LiveTelemetrySnapshot snapSel = hud.Snapshot(selTs + 850);
+        True("中文上屏后删改归因为选字错", snapSel.HudInsight?.Kind == HudVerdictKind.SelectionError);
+        True("选字错详情展示「改字「思」→「式」」",
+            (snapSel.HudInsight?.DetailText ?? "").Contains("改字「思」→「式」", StringComparison.Ordinal));
+
+        // 4) 英文/代码符号错键：f u n c [ -> Backspace -> ( (Shift+9) -> commit "func("
+        long codeTs = selTs + 2_000;
+        hud.Observe(new KeyEvent { Ts = codeTs, Ev = "kd", Vk = 'F', Mods = 0, Exe = "code.exe", Sid = "h2" });
+        hud.Observe(new KeyEvent { Ts = codeTs + 80, Ev = "kd", Vk = 'U', Mods = 0, Exe = "code.exe", Sid = "h2" });
+        hud.Observe(new KeyEvent { Ts = codeTs + 160, Ev = "kd", Vk = 'N', Mods = 0, Exe = "code.exe", Sid = "h2" });
+        hud.Observe(new KeyEvent { Ts = codeTs + 240, Ev = "kd", Vk = 'C', Mods = 0, Exe = "code.exe", Sid = "h2" });
+        hud.Observe(new KeyEvent { Ts = codeTs + 320, Ev = "kd", Vk = 219, Mods = 0, Exe = "code.exe", Sid = "h2" });
+        hud.Observe(new KeyEvent { Ts = codeTs + 420, Ev = "kd", Vk = 8, Mods = 0, Exe = "code.exe", Sid = "h2" });
+        hud.Observe(new KeyEvent { Ts = codeTs + 540, Ev = "kd", Vk = 57, Mods = 1, Exe = "code.exe", Sid = "h2" });
+        hud.Observe(new KeyEvent { Ts = codeTs + 900, Ev = "commit", Text = "func(", Keys = 7, Exe = "code.exe", Sid = "h2" });
+
+        LiveTelemetrySnapshot snapCode = hud.Snapshot(codeTs + 950);
+        True("代码符号纠错识别为 KeyTypo", snapCode.HudInsight?.Kind == HudVerdictKind.KeyTypo);
+        True("代码符号包含 [→(", (snapCode.HudInsight?.DetailText ?? "").Contains("[→(", StringComparison.Ordinal));
+
+        // 5) 长停顿后退格 & 连删 4 次：均过滤为 Rewording，不误判为错键
+        long pauseTs = codeTs + 2_000;
+        hud.Observe(new KeyEvent { Ts = pauseTs, Ev = "kd", Vk = 'A', Mods = 0, Exe = "code.exe", Sid = "h2" });
+        hud.Observe(new KeyEvent { Ts = pauseTs + 100, Ev = "kd", Vk = 'B', Mods = 0, Exe = "code.exe", Sid = "h2" });
+        hud.Observe(new KeyEvent { Ts = pauseTs + 2_300, Ev = "kd", Vk = 8, Mods = 0, Exe = "code.exe", Sid = "h2" });
+        LiveTelemetrySnapshot snapLongPause = hud.Snapshot(pauseTs + 2_350);
+        True("长停顿退格过滤为 Rewording", snapLongPause.HudInsight?.Kind == HudVerdictKind.Rewording);
+        True("长停顿文案标注改措辞", (snapLongPause.HudInsight?.DetailText ?? "").Contains("改措辞", StringComparison.Ordinal));
+        hud.Observe(new KeyEvent { Ts = pauseTs + 2_450, Ev = "kd", Vk = 'Z', Mods = 0, Exe = "code.exe", Sid = "h2" });
+        True("长停顿后改按字符不误报为 KeyTypo", hud.Snapshot(pauseTs + 2_500).HudInsight?.Kind == HudVerdictKind.Rewording);
+
+        long chainTs = pauseTs + 3_500;
+        foreach (char ch in "abcd")
+        {
+            chainTs += 80;
+            hud.Observe(new KeyEvent { Ts = chainTs, Ev = "kd", Vk = char.ToUpperInvariant(ch), Mods = 0, Exe = "code.exe", Sid = "h3" });
+        }
+
+        for (int b = 1; b <= 4; b++)
+        {
+            chainTs += 90;
+            hud.Observe(new KeyEvent { Ts = chainTs, Ev = "kd", Vk = 8, Mods = 0, Exe = "code.exe", Sid = "h3" });
+        }
+
+        LiveTelemetrySnapshot snapChain = hud.Snapshot(chainTs + 50);
+        True("连删 4 次过滤为 Rewording", snapChain.HudInsight?.Kind == HudVerdictKind.Rewording);
+        True("连删文案包含连删 4 次", (snapChain.HudInsight?.DetailText ?? "").Contains("连删 4 次", StringComparison.Ordinal));
+
+        // 6) 流畅上屏 & 超过 10 秒自动过期回归待机
+        long cleanTs = chainTs + 1_000;
+        hud.Observe(new KeyEvent { Ts = cleanTs, Ev = "kd", Vk = 'J', Mods = 0, Exe = "notepad.exe", Sid = "h4" });
+        hud.Observe(new KeyEvent { Ts = cleanTs + 500, Ev = "commit", Text = "今天天气不错", Keys = 12, Exe = "notepad.exe", Sid = "h4" });
+        LiveTelemetrySnapshot snapClean = hud.Snapshot(cleanTs + 600);
+        True("流畅上屏识别为 CommitClean", snapClean.HudInsight?.Kind == HudVerdictKind.CommitClean);
+        Eq("流畅上屏展示识别文字", "「今天天气不错」", snapClean.HudInsight?.RecognizedText ?? "");
+        True("超过 10 秒空闲后 HudInsight 自动过期", hud.Snapshot(cleanTs + 12_000).HudInsight is null);
     }
 
     private static void DesktopStatsServiceTests()

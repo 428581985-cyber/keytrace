@@ -35,7 +35,8 @@ internal static class DesktopAppHost
         bool exiting = false;
         int dashboardBusy = 0;
 
-        DispatcherTimer hudTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+        DispatcherTimer hudTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
+        long lastTrayTick = 0;
 
         void OpenDashboardAsync()
         {
@@ -66,7 +67,7 @@ internal static class DesktopAppHost
         {
             if (miniHud is not null && miniHud.IsVisible)
             {
-                miniHud.UpdateState(telemetry.Snapshot(), collector.IsPaused);
+                miniHud.UpdateState(telemetry.Snapshot(), collector.IsPaused, config.CaptureText);
             }
         }
 
@@ -83,7 +84,7 @@ internal static class DesktopAppHost
                     miniHud = CreateMiniHud(config, baseDir, canTogglePause: true, OpenMainWindow, collector.TogglePause, () => SetMiniHudVisible(false));
                 }
 
-                miniHud.UpdateState(telemetry.Snapshot(), collector.IsPaused);
+                miniHud.UpdateState(telemetry.Snapshot(), collector.IsPaused, config.CaptureText);
                 miniHud.Show();
             }
             else if (miniHud is not null)
@@ -145,7 +146,13 @@ internal static class DesktopAppHost
 
         hudTimer.Tick += (_, _) =>
         {
-            tray.SetEventCount(collector.EventCount);
+            long nowTick = Environment.TickCount64;
+            if (nowTick - lastTrayTick >= 1000)
+            {
+                lastTrayTick = nowTick;
+                tray.SetEventCount(collector.EventCount);
+            }
+
             SyncMiniHudVisual();
         };
 
@@ -253,7 +260,7 @@ internal static class DesktopAppHost
             });
         };
 
-        DispatcherTimer hudTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+        DispatcherTimer hudTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
 
         void SetMiniHudVisible(bool visible)
         {
@@ -267,7 +274,7 @@ internal static class DesktopAppHost
                     miniHud = CreateMiniHud(config, baseDir, canTogglePause: false, mainWindow.BringToFront, null, () => SetMiniHudVisible(false));
                 }
 
-                miniHud.UpdateState(telemetry.Snapshot(), paused: false);
+                miniHud.UpdateState(telemetry.Snapshot(), paused: false, config.CaptureText);
                 miniHud.Show();
             }
             else if (miniHud is not null)
@@ -293,7 +300,7 @@ internal static class DesktopAppHost
                     telemetry.PollTodayFile(eventsDir);
                 }
 
-                miniHud.UpdateState(telemetry.Snapshot(), paused: false);
+                miniHud.UpdateState(telemetry.Snapshot(), paused: false, config.CaptureText);
             }
         };
 
@@ -317,7 +324,12 @@ internal static class DesktopAppHost
         Action? togglePause,
         Action hideHud)
     {
-        MiniHudWindow hud = new(config.MiniHudLeft, config.MiniHudTop, canTogglePause);
+        MiniHudWindow hud = new(
+            config.MiniHudLeft,
+            config.MiniHudTop,
+            canTogglePause,
+            expandedInitial: config.MiniHudExpanded,
+            hideLiveTextInitial: config.HideLiveText);
         hud.OpenMainWindowRequested += openMain;
         if (togglePause is not null)
         {
@@ -325,6 +337,16 @@ internal static class DesktopAppHost
         }
 
         hud.HideRequested += hideHud;
+        hud.ExpandedChanged += expanded =>
+        {
+            config.MiniHudExpanded = expanded;
+            SaveConfigSafe(config, baseDir);
+        };
+        hud.HideLiveTextChanged += hide =>
+        {
+            config.HideLiveText = hide;
+            SaveConfigSafe(config, baseDir);
+        };
         hud.PositionChanged += (left, top) =>
         {
             config.MiniHudLeft = left;

@@ -17,6 +17,25 @@ internal sealed record LiveFeedItem(
     string? WrongKey,
     string? RightKey);
 
+internal enum HudVerdictKind
+{
+    None,
+    CommitClean,
+    KeyTypo,
+    SelectionError,
+    Rewording,
+}
+
+internal sealed record LiveHudInsight(
+    long Ts,
+    HudVerdictKind Kind,
+    string? RecognizedText,
+    string? ErrorTarget,
+    string VerdictBadge,
+    string DetailText,
+    bool IsComposing,
+    string? RedactedDetailText);
+
 internal sealed record LiveTelemetrySnapshot(
     long TodayKeystrokes,
     long SessionKeystrokes,
@@ -28,7 +47,8 @@ internal sealed record LiveTelemetrySnapshot(
     long? LastCorrectionTs,
     string? CurrentIme,
     IReadOnlyList<LiveFeedItem> Feed,
-    IReadOnlyList<int> LiveHourlyDelta);
+    IReadOnlyList<int> LiveHourlyDelta,
+    LiveHudInsight? HudInsight = null);
 
 /// <summary>
 /// 线程安全的实时打字遥测状态。
@@ -42,13 +62,24 @@ internal sealed class LiveTelemetry
     private const long MaxStepGapMs = 3_000;
     private const long CorrectionWindowMs = 3_000;
     private const long CorrectionHighlightMs = 8_000;
+    private const long HudInsightFreshMs = 10_000;
+    private const long LongPauseThresholdMs = 1_800;
+    private const int MaxTypoBackspaces = 3;
+    private const long SelectionWindowMs = 3_500;
+    private const long PendingCorrectionCommitWindowMs = 4_500;
+    private const long ComposingProtectWindowMs = 1_500;
+    private const int MaxWordBufferChars = 32;
     private const int MaxFeedItems = 80;
     private const int VkBackspace = 8;
+
+    private static readonly Lazy<Dictionary<char, List<(string Syllable, string Code)>>> HanziByChar =
+        new(BuildHanziLookup);
 
     private readonly object _gate = new();
     private readonly List<long> _windowTimestamps = [];
     private readonly List<long> _liveKeyTimestamps = [];
     private readonly LinkedList<LiveFeedItem> _feed = new();
+    private readonly StringBuilder _wordChars = new(MaxWordBufferChars);
 
     private DateOnly _currentDay = DateOnly.FromDateTime(DateTime.Now);
     private long _seededTodayBase;
@@ -57,8 +88,22 @@ internal sealed class LiveTelemetry
     private long? _lastEventTs;
     private string? _currentIme;
 
-    private (char KeyChar, long Ts, string Sid)? _lastTypableKey;
-    private (char DeletedChar, long BsTs, string Sid, int BsCount)? _pendingCorrection;
+    private string _wordSid = "";
+    private long? _lastTypingKeyTs;
+    private int _bsRunCount;
+    private long _bsLastTs;
+    private bool _pendingBsLongPause;
+
+    private (char KeyChar, string Display, long Ts, string Sid)? _lastTypableKey;
+    private (char DeletedChar, string DeletedDisplay, long BsTs, string Sid, int BsCount)? _pendingCorrection;
+    private (char DeletedChar, string DeletedDisplay, char RightChar, string RightDisplay, bool IsAdjacent, long Ts, string Sid, int KeyIndexInWord, int WordLenAtFix)? _recentKeyCorrection;
+    private (string Text, bool IsChinese, long Ts, string Sid)? _lastCommit;
+    private (string OriginalText, string DeletedFragment, int DeletedCount, long Ts, string Sid)? _pendingCharReplace;
+    private string? _lastCompText;
+    private long? _lastCompTs;
+    private string? _lastCompSid;
+    private LiveHudInsight? _hudInsight;
+
     private string? _lastCorrectionText;
     private string? _lastCorrectionCompact;
     private long? _lastCorrectionTs;
@@ -200,6 +245,9 @@ internal sealed class LiveTelemetry
 
             int liveWpm = ComputeLiveWpm(now);
             bool correctionFresh = _lastCorrectionTs is long cts && now - cts <= CorrectionHighlightMs;
+            LiveHudInsight? hudInsight = _hudInsight is { } hi && now - hi.Ts <= HudInsightFreshMs
+                ? hi
+                : null;
             int[] hourlyDelta = new int[24];
             foreach (long keyTs in _liveKeyTimestamps)
             {
@@ -221,7 +269,8 @@ internal sealed class LiveTelemetry
                 LastCorrectionTs: correctionFresh ? _lastCorrectionTs : null,
                 CurrentIme: _currentIme,
                 Feed: [.. _feed],
-                LiveHourlyDelta: hourlyDelta);
+                LiveHourlyDelta: hourlyDelta,
+                HudInsight: hudInsight);
         }
     }
 
@@ -263,7 +312,50 @@ internal sealed class LiveTelemetry
                 _windowTimestamps.Add(effectiveTs);
                 PruneWindow(effectiveTs);
 
-                TrackCorrection(effectiveTs, vk, exe, sid);
+                TrackCorrection(effectiveTs, vk, mods, exe, sid);
+                return;
+            }
+
+            if (ev == "comp")
+            {
+                if (string.IsNullOrEmpty(text))
+                {
+                    return;
+                }
+
+                string cleanComp = UiTextSampler.StripPrivateUse(text).Replace("\uFFFC", string.Empty, StringComparison.Ordinal).Trim();
+                if (cleanComp.Length == 0 || UiTextSampler.LooksLikeUrl(cleanComp))
+                {
+                    return;
+                }
+
+                if (!string.IsNullOrEmpty(exe) && !string.Equals(exe, "keytrace", StringComparison.OrdinalIgnoreCase))
+                {
+                    _currentExe = exe;
+                }
+
+                _lastEventTs = Math.Max(_lastEventTs ?? 0, effectiveTs);
+                _lastCompText = cleanComp;
+                _lastCompTs = effectiveTs;
+                _lastCompSid = sid;
+
+                bool recentErrorActive = _hudInsight is { Kind: HudVerdictKind.KeyTypo or HudVerdictKind.SelectionError } hi
+                    && (effectiveTs - hi.Ts <= ComposingProtectWindowMs
+                        || (_recentKeyCorrection is { } rc && rc.Sid == sid && effectiveTs - rc.Ts <= PendingCorrectionCommitWindowMs));
+
+                if (!recentErrorActive)
+                {
+                    _hudInsight = new LiveHudInsight(
+                        Ts: effectiveTs,
+                        Kind: HudVerdictKind.None,
+                        RecognizedText: $"组字 {TruncatePreview(cleanComp, 14)}",
+                        ErrorTarget: null,
+                        VerdictBadge: "输入中",
+                        DetailText: "拼音组字中...",
+                        IsComposing: true,
+                        RedactedDetailText: "正在输入...");
+                }
+
                 return;
             }
 
@@ -294,84 +386,491 @@ internal sealed class LiveTelemetry
                     Keys: keys!.Value,
                     WrongKey: null,
                     RightKey: null));
+
+                UpdateHudInsightOnCommit(clean, keys.Value, effectiveTs, sid);
             }
         }
     }
 
-    private void TrackCorrection(long ts, int vk, string exe, string sid)
+    private void TrackCorrection(long ts, int vk, int mods, string exe, string sid)
     {
+        if (!string.Equals(_wordSid, sid, StringComparison.Ordinal))
+        {
+            _wordChars.Clear();
+            _wordSid = sid;
+            _bsRunCount = 0;
+            _pendingBsLongPause = false;
+            _pendingCorrection = null;
+            _lastTypableKey = null;
+            _pendingCharReplace = null;
+        }
+
         if (vk == VkBackspace)
         {
-            if (_lastTypableKey is { } prev && prev.Sid == sid && ts - prev.Ts <= CorrectionWindowMs)
+            long? iki = _lastTypingKeyTs is long prevTypingTs && ts > prevTypingTs
+                ? ts - prevTypingTs
+                : null;
+
+            if (_bsRunCount > 0 && ts - _bsLastTs <= CorrectionWindowMs)
             {
-                _pendingCorrection = (prev.KeyChar, ts, sid, 1);
-                _lastTypableKey = null;
+                _bsRunCount++;
             }
-            else if (_pendingCorrection is { } pending && pending.Sid == sid && ts - pending.BsTs <= CorrectionWindowMs)
+            else
             {
-                _pendingCorrection = (pending.DeletedChar, ts, sid, pending.BsCount + 1);
+                _bsRunCount = 1;
+                _pendingBsLongPause = iki is > LongPauseThresholdMs;
+            }
+
+            _bsLastTs = ts;
+
+            if (_wordChars.Length > 0)
+            {
+                _wordChars.Remove(_wordChars.Length - 1, 1);
+
+                if (_lastTypableKey is { } prev && prev.Sid == sid && ts - prev.Ts <= CorrectionWindowMs)
+                {
+                    _pendingCorrection = (prev.KeyChar, prev.Display, ts, sid, 1);
+                    _lastTypableKey = null;
+                }
+                else if (_pendingCorrection is { } pending && pending.Sid == sid && ts - pending.BsTs <= CorrectionWindowMs)
+                {
+                    _pendingCorrection = (pending.DeletedChar, pending.DeletedDisplay, ts, sid, pending.BsCount + 1);
+                }
+                else
+                {
+                    _pendingCorrection = null;
+                }
+
+                if (_bsRunCount > MaxTypoBackspaces)
+                {
+                    _pendingCorrection = null;
+                    _recentKeyCorrection = null;
+                    _hudInsight = new LiveHudInsight(
+                        Ts: ts,
+                        Kind: HudVerdictKind.Rewording,
+                        RecognizedText: BuildRecognizedPreview(ts),
+                        ErrorTarget: null,
+                        VerdictBadge: "已过滤",
+                        DetailText: $"连删 {_bsRunCount} 次 · 改措辞（不计弱键）",
+                        IsComposing: false,
+                        RedactedDetailText: $"连删 {_bsRunCount} 次 · 改措辞（已过滤）");
+                }
+                else if (_bsRunCount == 1 && _pendingBsLongPause && iki is long pauseMs)
+                {
+                    _hudInsight = new LiveHudInsight(
+                        Ts: ts,
+                        Kind: HudVerdictKind.Rewording,
+                        RecognizedText: BuildRecognizedPreview(ts),
+                        ErrorTarget: null,
+                        VerdictBadge: "已过滤",
+                        DetailText: $"停顿 {pauseMs / 1000.0:0.1}s 后退格 · 改措辞",
+                        IsComposing: false,
+                        RedactedDetailText: $"停顿 {pauseMs / 1000.0:0.1}s 后退格 · 已过滤");
+                }
+            }
+            else if (_lastCommit is { IsChinese: true } lc
+                && lc.Sid == sid
+                && ts - lc.Ts <= SelectionWindowMs
+                && lc.Text.Length > 0
+                && _bsRunCount <= lc.Text.Length)
+            {
+                _pendingCorrection = null;
+                _lastTypableKey = null;
+                _recentKeyCorrection = null;
+                int delCount = Math.Min(_bsRunCount, lc.Text.Length);
+                string deletedFrag = lc.Text[^delCount..];
+                _pendingCharReplace = (lc.Text, deletedFrag, delCount, ts, sid);
+                _hudInsight = new LiveHudInsight(
+                    Ts: ts,
+                    Kind: HudVerdictKind.SelectionError,
+                    RecognizedText: $"「{TruncatePreview(lc.Text, 12)}」",
+                    ErrorTarget: deletedFrag,
+                    VerdictBadge: "选字重打",
+                    DetailText: $"删改「{deletedFrag}」· 选字重打",
+                    IsComposing: false,
+                    RedactedDetailText: $"上屏后退格 {delCount} 字 · 选字重打");
             }
             else
             {
                 _pendingCorrection = null;
+                _lastTypableKey = null;
+                _pendingCharReplace = null;
+                _hudInsight = new LiveHudInsight(
+                    Ts: ts,
+                    Kind: HudVerdictKind.Rewording,
+                    RecognizedText: BuildRecognizedPreview(ts),
+                    ErrorTarget: null,
+                    VerdictBadge: "已过滤",
+                    DetailText: _bsRunCount > 1
+                        ? $"连删 {_bsRunCount} 字 · 改前文（不计弱键）"
+                        : "删改前文 · 不计错键",
+                    IsComposing: false,
+                    RedactedDetailText: _bsRunCount > 1
+                        ? $"连删 {_bsRunCount} 字 · 改前文"
+                        : "删改前文 · 已过滤");
             }
 
             return;
         }
 
-        if (TryTypableLabel(vk, out char keyChar))
+        if (TryTypableChar(vk, mods, out char typedChar, out string displayKey))
         {
+            _bsRunCount = 0;
+            int keyIdx = _wordChars.Length;
+
             if (_pendingCorrection is { } pending
                 && pending.BsCount == 1
                 && pending.Sid == sid
-                && ts - pending.BsTs <= CorrectionWindowMs
-                && pending.DeletedChar != keyChar)
+                && ts - pending.BsTs <= CorrectionWindowMs)
             {
-                _lastCorrectionText = $"误 {pending.DeletedChar} → {keyChar}";
-                _lastCorrectionCompact = $"误 {pending.DeletedChar}→{keyChar}";
-                _lastCorrectionTs = ts;
-                PushFeed(new LiveFeedItem(
-                    Ts: ts,
-                    Exe: exe,
-                    Kind: "correction",
-                    Text: null,
-                    Keys: 1,
-                    WrongKey: pending.DeletedChar.ToString(),
-                    RightKey: keyChar.ToString()));
+                if (string.Equals(pending.DeletedDisplay, displayKey, StringComparison.Ordinal))
+                {
+                    AppendWordChar(typedChar);
+                    _hudInsight = new LiveHudInsight(
+                        Ts: ts,
+                        Kind: HudVerdictKind.Rewording,
+                        RecognizedText: TruncatePreview(_wordChars.ToString(), 14),
+                        ErrorTarget: null,
+                        VerdictBadge: "已过滤",
+                        DetailText: $"重按 {displayKey} · 非错键",
+                        IsComposing: false,
+                        RedactedDetailText: $"重按 {displayKey} · 已过滤");
+                }
+                else if (_pendingBsLongPause)
+                {
+                    AppendWordChar(typedChar);
+                }
+                else
+                {
+                    _lastCorrectionText = $"误 {pending.DeletedDisplay} → {displayKey}";
+                    _lastCorrectionCompact = $"误 {pending.DeletedDisplay}→{displayKey}";
+                    _lastCorrectionTs = ts;
+                    PushFeed(new LiveFeedItem(
+                        Ts: ts,
+                        Exe: exe,
+                        Kind: "correction",
+                        Text: null,
+                        Keys: 1,
+                        WrongKey: pending.DeletedDisplay,
+                        RightKey: displayKey));
+
+                    AppendWordChar(typedChar);
+                    bool adjacent = KeyCatalog.AreAdjacent(pending.DeletedChar, typedChar);
+                    string badge = adjacent ? "相邻手滑" : "错键纠错";
+                    _recentKeyCorrection = (
+                        pending.DeletedChar,
+                        pending.DeletedDisplay,
+                        typedChar,
+                        displayKey,
+                        adjacent,
+                        ts,
+                        sid,
+                        keyIdx,
+                        _wordChars.Length);
+
+                    _hudInsight = new LiveHudInsight(
+                        Ts: ts,
+                        Kind: HudVerdictKind.KeyTypo,
+                        RecognizedText: TruncatePreview(_wordChars.ToString(), 14),
+                        ErrorTarget: $"{pending.DeletedDisplay}→{displayKey}",
+                        VerdictBadge: badge,
+                        DetailText: $"误按 {pending.DeletedDisplay}→{displayKey} · 计入弱键",
+                        IsComposing: false,
+                        RedactedDetailText: $"误按 {pending.DeletedDisplay}→{displayKey} · {badge}");
+                }
+            }
+            else
+            {
+                AppendWordChar(typedChar);
             }
 
             _pendingCorrection = null;
-            _lastTypableKey = (keyChar, ts, sid);
+            _pendingBsLongPause = false;
+            _lastTypableKey = (typedChar, displayKey, ts, sid);
+            _lastTypingKeyTs = ts;
             return;
         }
 
-        // 空格 / 回车 / 其他功能键打断词内纠错链路
+        // 空格 / 回车 / 导航等功能键结束当前输入词
+        if ((vk == 32 || vk == 13) && _wordChars.Length > 0)
+        {
+            if (_recentKeyCorrection is { } rc && rc.Sid == sid && ts - rc.Ts <= CorrectionWindowMs)
+            {
+                string closedWord = _wordChars.ToString();
+                _recentKeyCorrection = rc with { WordLenAtFix = closedWord.Length };
+                string badge = rc.IsAdjacent ? "相邻手滑" : "错键纠错";
+                _hudInsight = new LiveHudInsight(
+                    Ts: ts,
+                    Kind: HudVerdictKind.KeyTypo,
+                    RecognizedText: TruncatePreview(closedWord, 14),
+                    ErrorTarget: $"{rc.DeletedDisplay}→{rc.RightDisplay}",
+                    VerdictBadge: badge,
+                    DetailText: $"错词「{TruncatePreview(closedWord, 12)}」· 误按 {rc.DeletedDisplay}→{rc.RightDisplay}",
+                    IsComposing: false,
+                    RedactedDetailText: $"误按 {rc.DeletedDisplay}→{rc.RightDisplay} · {badge}");
+            }
+        }
+        else if (KeyCatalog.Role(vk) == KeyRole.Navigate)
+        {
+            _pendingCharReplace = null;
+        }
+
+        _wordChars.Clear();
         _lastTypableKey = null;
         _pendingCorrection = null;
+        _bsRunCount = 0;
+        _pendingBsLongPause = false;
     }
 
-    private static bool TryTypableLabel(int vk, out char keyChar)
+    private void UpdateHudInsightOnCommit(string clean, int keys, long ts, string sid)
     {
-        if (vk is >= 65 and <= 90)
+        bool isChinese = Attributor.IsChinese(clean);
+        string preview = TruncatePreview(clean, 14);
+        string displayRec = isChinese ? $"「{preview}」" : preview;
+
+        if (_pendingCharReplace is { } rep
+            && rep.Sid == sid
+            && ts - rep.Ts <= PendingCorrectionCommitWindowMs
+            && isChinese)
         {
-            keyChar = (char)vk;
+            string replacementPreview = TruncatePreview(clean, 6);
+            _hudInsight = new LiveHudInsight(
+                Ts: ts,
+                Kind: HudVerdictKind.SelectionError,
+                RecognizedText: displayRec,
+                ErrorTarget: $"{rep.DeletedFragment}→{replacementPreview}",
+                VerdictBadge: "选字错",
+                DetailText: $"改字「{rep.DeletedFragment}」→「{replacementPreview}」· 不计错键",
+                IsComposing: false,
+                RedactedDetailText: "选字替换 · 不计错键");
+            _pendingCharReplace = null;
+            _recentKeyCorrection = null;
+        }
+        else if (_recentKeyCorrection is { } rc
+            && rc.Sid == sid
+            && ts - rc.Ts <= PendingCorrectionCommitWindowMs)
+        {
+            if (isChinese)
+            {
+                char? wrongHanzi = TryLocateMistypedHanzi(clean, rc.RightChar, rc.KeyIndexInWord, rc.WordLenAtFix);
+                string badge = rc.IsAdjacent ? "相邻手滑" : "拼音错键";
+                string detail = wrongHanzi is char hz
+                    ? $"错字「{hz}」· 误按 {rc.DeletedDisplay}→{rc.RightDisplay}"
+                    : $"误按 {rc.DeletedDisplay}→{rc.RightDisplay}（{preview}）";
+                string target = wrongHanzi is char h ? h.ToString() : preview;
+
+                _hudInsight = new LiveHudInsight(
+                    Ts: ts,
+                    Kind: HudVerdictKind.KeyTypo,
+                    RecognizedText: displayRec,
+                    ErrorTarget: target,
+                    VerdictBadge: badge,
+                    DetailText: detail,
+                    IsComposing: false,
+                    RedactedDetailText: $"误按 {rc.DeletedDisplay}→{rc.RightDisplay} · {badge}");
+            }
+            else
+            {
+                string wordToken = ExtractLastToken(clean, preview);
+                string badge = rc.IsAdjacent ? "相邻手滑" : "手滑误触";
+                _hudInsight = new LiveHudInsight(
+                    Ts: ts,
+                    Kind: HudVerdictKind.KeyTypo,
+                    RecognizedText: displayRec,
+                    ErrorTarget: wordToken,
+                    VerdictBadge: badge,
+                    DetailText: $"错词「{TruncatePreview(wordToken, 14)}」· 误按 {rc.DeletedDisplay}→{rc.RightDisplay}",
+                    IsComposing: false,
+                    RedactedDetailText: $"误按 {rc.DeletedDisplay}→{rc.RightDisplay} · {badge}");
+            }
+
+            _recentKeyCorrection = null;
+        }
+        else
+        {
+            _hudInsight = new LiveHudInsight(
+                Ts: ts,
+                Kind: HudVerdictKind.CommitClean,
+                RecognizedText: displayRec,
+                ErrorTarget: null,
+                VerdictBadge: "流畅上屏",
+                DetailText: $"流畅上屏 · {keys} 键",
+                IsComposing: false,
+                RedactedDetailText: $"流畅上屏 · {keys} 键");
+        }
+
+        _lastCommit = (clean, isChinese, ts, sid);
+        _wordChars.Clear();
+        _pendingCharReplace = null;
+    }
+
+    private string? BuildRecognizedPreview(long nowTs)
+    {
+        if (_wordChars.Length > 0)
+        {
+            return TruncatePreview(_wordChars.ToString(), 14);
+        }
+
+        if (_lastCompText is { Length: > 0 } comp
+            && _lastCompTs is long cts
+            && nowTs - cts <= PendingCorrectionCommitWindowMs)
+        {
+            return TruncatePreview(comp, 14);
+        }
+
+        if (_lastCommit is { } lc)
+        {
+            string preview = TruncatePreview(lc.Text, 12);
+            return lc.IsChinese ? $"「{preview}」" : preview;
+        }
+
+        return null;
+    }
+
+    private void AppendWordChar(char c)
+    {
+        if (_wordChars.Length >= MaxWordBufferChars)
+        {
+            _wordChars.Remove(0, 1);
+        }
+
+        _wordChars.Append(c);
+    }
+
+    private static bool TryTypableChar(int vk, int mods, out char typedChar, out string display)
+    {
+        bool shift = (mods & 1) != 0;
+        KeyRole role = KeyCatalog.Role(vk);
+        if (role is KeyRole.Letter or KeyRole.Digit or KeyRole.Symbol
+            && KeyCatalog.Char(vk, shift) is char ch)
+        {
+            typedChar = ch;
+            display = FormatCharDisplay(ch);
             return true;
         }
 
-        if (vk is >= 48 and <= 57)
-        {
-            keyChar = (char)vk;
-            return true;
-        }
-
-        if (vk is >= 96 and <= 105)
-        {
-            keyChar = (char)('0' + (vk - 96));
-            return true;
-        }
-
-        keyChar = default;
+        typedChar = default;
+        display = string.Empty;
         return false;
+    }
+
+    private static string FormatCharDisplay(char ch) =>
+        ch is >= 'a' and <= 'z' or >= 'A' and <= 'Z'
+            ? char.ToUpperInvariant(ch).ToString()
+            : ch.ToString();
+
+    private static string ExtractLastToken(string text, string fallback)
+    {
+        string[] parts = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length > 0 ? parts[^1] : fallback;
+    }
+
+    private static string TruncatePreview(string text, int maxLen)
+    {
+        string singleLine = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        if (singleLine.Length <= maxLen)
+        {
+            return singleLine;
+        }
+
+        return singleLine[..maxLen] + "…";
+    }
+
+    internal static char? TryLocateMistypedHanzi(
+        string committedText,
+        char rightChar,
+        int keyIndexInWord,
+        int wordLenAtFix)
+    {
+        if (string.IsNullOrEmpty(committedText))
+        {
+            return null;
+        }
+
+        List<char> hanzi = [];
+        foreach (char c in committedText)
+        {
+            if (Attributor.IsChineseChar(c) && !IsChinesePunctuation(c))
+            {
+                hanzi.Add(c);
+            }
+        }
+
+        if (hanzi.Count == 0)
+        {
+            return null;
+        }
+
+        if (hanzi.Count == 1)
+        {
+            return hanzi[0];
+        }
+
+        char target = char.ToLowerInvariant(rightChar);
+        Dictionary<char, List<(string Syllable, string Code)>> lookup = HanziByChar.Value;
+        List<int> matchedIndices = [];
+
+        for (int i = 0; i < hanzi.Count; i++)
+        {
+            if (!lookup.TryGetValue(hanzi[i], out List<(string Syllable, string Code)>? entries))
+            {
+                continue;
+            }
+
+            if (entries.Any(e => e.Code.Contains(target) || e.Syllable.Contains(target)))
+            {
+                matchedIndices.Add(i);
+            }
+        }
+
+        if (matchedIndices.Count == 0)
+        {
+            return null;
+        }
+
+        if (matchedIndices.Count == 1)
+        {
+            return hanzi[matchedIndices[0]];
+        }
+
+        double keyRatio = wordLenAtFix > 1
+            ? Math.Clamp((double)keyIndexInWord / (wordLenAtFix - 1), 0.0, 1.0)
+            : 1.0;
+
+        int bestIdx = matchedIndices[0];
+        double bestDist = double.MaxValue;
+        foreach (int charIdx in matchedIndices)
+        {
+            double charRatio = (double)charIdx / (hanzi.Count - 1);
+            double dist = Math.Abs(charRatio - keyRatio);
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                bestIdx = charIdx;
+            }
+        }
+
+        return hanzi[bestIdx];
+    }
+
+    private static bool IsChinesePunctuation(char c) =>
+        c is >= '\u3000' and <= '\u303f' or >= '\uff00' and <= '\uffef';
+
+    private static Dictionary<char, List<(string Syllable, string Code)>> BuildHanziLookup()
+    {
+        Dictionary<char, List<(string Syllable, string Code)>> map = [];
+        foreach (HanziEntry entry in HanziTable.All)
+        {
+            if (!map.TryGetValue(entry.Char, out List<(string Syllable, string Code)>? list))
+            {
+                list = [];
+                map[entry.Char] = list;
+            }
+
+            list.Add((entry.Syllable, entry.Code));
+        }
+
+        return map;
     }
 
     private void PushFeed(LiveFeedItem item)
