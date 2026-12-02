@@ -929,10 +929,15 @@ internal static class Program
         Eq("实时捕获到纠错文案", "误 O → W", snapActive.LastCorrectionText ?? "");
         Eq("紧凑纠错徽标格式正确", "误 O→W", snapActive.LastCorrectionCompact ?? "");
 
-        // 超过 8 秒纠错提醒应消失，超过 15 秒空闲 WPM 归零
+        // 超过 2000ms（2 秒）停手后实时 WPM 归零（同时 8 秒内纠错提醒仍在）
+        LiveTelemetrySnapshot snapPause2s = t.Snapshot(ts + 2_500);
+        Eq("超过 2 秒空闲实时速度归零", "0", snapPause2s.LiveWpm.ToString());
+        Eq("2 秒停顿时 8 秒纠错提醒仍保留", "误 O → W", snapPause2s.LastCorrectionText ?? "");
+
+        // 超过 8 秒纠错提醒应消失
         LiveTelemetrySnapshot snapIdle = t.Snapshot(ts + 20_000);
         True("超过 8 秒后纠错提醒自动消除", snapIdle.LastCorrectionText is null);
-        Eq("超过 15 秒空闲速度归零", "0", snapIdle.LiveWpm.ToString());
+        Eq("超过 2 秒空闲速度保持归零", "0", snapIdle.LiveWpm.ToString());
 
         // 批量粘贴 / URL 过滤，正常上屏进入心跳，且总条数受限于 80
         t.Observe(new KeyEvent { Ts = ts + 400, Ev = "commit", Text = "粘贴词", Keys = 0, Exe = "code.exe", Sid = "s1" });

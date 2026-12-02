@@ -58,12 +58,12 @@ internal sealed record LiveTelemetrySnapshot(
 internal sealed class LiveTelemetry
 {
     private const long ActiveWindowMs = 30_000;
-    private const long IdleZeroWpmMs = 15_000;
-    private const long MaxStepGapMs = 3_000;
+    private const long IdleZeroWpmMs = 2_000;
+    private const long MaxStepGapMs = 2_000;
     private const long CorrectionWindowMs = 3_000;
     private const long CorrectionHighlightMs = 8_000;
     private const long HudInsightFreshMs = 10_000;
-    private const long LongPauseThresholdMs = 1_800;
+    private const long LongPauseThresholdMs = 2_000;
     private const int MaxTypoBackspaces = 3;
     private const long SelectionWindowMs = 3_500;
     private const long PendingCorrectionCommitWindowMs = 4_500;
