@@ -111,10 +111,26 @@ internal static class DesktopAppHost
 
                 mainWindow.TogglePauseRequested += collector.TogglePause;
                 mainWindow.OpenDashboardRequested += OpenDashboardAsync;
+                mainWindow.CheckUpdateRequested += OpenUpdateDialog;
             }
 
             mainWindow.SetPaused(collector.IsPaused);
             mainWindow.BringToFront();
+        }
+
+        void OpenUpdateDialog()
+        {
+            if (exiting)
+            {
+                return;
+            }
+
+            UpdateDialog dialog = new(() =>
+            {
+                collector.RequestStop();
+                Shutdown();
+            });
+            dialog.Show();
         }
 
         void Shutdown()
@@ -158,6 +174,7 @@ internal static class DesktopAppHost
 
         tray.OpenWindowRequested += OpenMainWindow;
         tray.OpenDashboardRequested += OpenDashboardAsync;
+        tray.CheckUpdateRequested += OpenUpdateDialog;
         tray.ToggleMiniHudRequested += () => SetMiniHudVisible(!config.ShowMiniHud);
         tray.TogglePauseRequested += collector.TogglePause;
         if (showWebPractice)

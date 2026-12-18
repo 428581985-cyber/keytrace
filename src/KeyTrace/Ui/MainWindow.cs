@@ -27,6 +27,7 @@ internal sealed class MainWindow : Window
 
     private readonly Ellipse _statusDot;
     private readonly TextBlock _statusText;
+    private readonly Button _updateBtn;
     private readonly Button _dashboardBtn;
     private readonly Button _actionBtn;
     private readonly TextBlock _dateText;
@@ -77,6 +78,12 @@ internal sealed class MainWindow : Window
 
         _statusDot = new Ellipse { Width = 7, Height = 7, VerticalAlignment = VerticalAlignment.Center };
         _statusText = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(5, 0, 0, 0) };
+
+        _updateBtn = DarkTheme.CreateButton("检查更新", primary: false, compact: true);
+        _updateBtn.Padding = new Thickness(8, 4, 8, 4);
+        _updateBtn.Margin = new Thickness(0, 0, 6, 0);
+        _updateBtn.ToolTip = "手动检查新版本与更新日志（默认完全离线，仅点击时联网）";
+        _updateBtn.Click += (_, _) => CheckUpdateRequested?.Invoke();
 
         _dashboardBtn = DarkTheme.CreateButton("统计看板", primary: false, compact: true);
         _dashboardBtn.Padding = new Thickness(10, 4, 10, 4);
@@ -170,6 +177,7 @@ internal sealed class MainWindow : Window
 
     public event Action? TogglePauseRequested;
     public event Action? OpenDashboardRequested;
+    public event Action? CheckUpdateRequested;
 
     public void BringToFront()
     {
@@ -292,6 +300,7 @@ internal sealed class MainWindow : Window
         header.Children.Add(leftBrand);
 
         StackPanel rightActions = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        rightActions.Children.Add(_updateBtn);
         rightActions.Children.Add(_dashboardBtn);
         rightActions.Children.Add(_actionBtn);
         DockPanel.SetDock(rightActions, Dock.Right);

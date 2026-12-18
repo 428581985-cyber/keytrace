@@ -5,6 +5,7 @@ using KeyTrace.Analysis;
 using KeyTrace.Collect;
 using KeyTrace.Control;
 using KeyTrace.Ui;
+using KeyTrace.Updates;
 
 namespace KeyTrace.Tests;
 
@@ -44,6 +45,7 @@ internal static class Program
         AppIconsTests();
         ImeConfigTests();
         CollectorFilterTests();
+        UpdateServiceTests();
 
         Console.WriteLine();
         Console.WriteLine($"通过 {_passed}，失败 {_failed}");
@@ -1472,6 +1474,35 @@ internal static class Program
         }
 
         Fail($"{name}：期望 \"{expected}\"，实际 \"{actual}\"");
+    }
+
+    private static void UpdateServiceTests()
+    {
+        Section("UpdateService");
+        True("v0.2.0 高于 v0.1.0", UpdateService.IsNewerVersion("v0.1.0", "v0.2.0"));
+        True("0.1.1 高于 v0.1.0+abc", UpdateService.IsNewerVersion("v0.1.0+abc", "0.1.1"));
+        False("相同版本不提示更新", UpdateService.IsNewerVersion("v0.2.0", "v0.2.0"));
+        False("旧版本不提示更新", UpdateService.IsNewerVersion("v0.2.0", "v0.1.9"));
+
+        string sampleJson = """
+        {
+          "tag_name": "v0.2.0",
+          "html_url": "https://github.com/428581985-cyber/keytrace/releases/tag/v0.2.0",
+          "body": "- 新增手动检查更新\n- 修复悬浮条分词",
+          "assets": [
+            { "name": "SHA256SUMS.txt", "browser_download_url": "https://example.com/SHA256SUMS.txt" },
+            { "name": "keytrace-v0.2.0-win-x64.zip", "browser_download_url": "https://example.com/keytrace-v0.2.0-win-x64.zip" }
+          ]
+        }
+        """;
+        ReleaseInfo? info = UpdateService.ParseReleaseJson(sampleJson);
+        True("成功解析 Release JSON", info is not null);
+        Eq("解析 tag_name", "v0.2.0", info?.TagName ?? "");
+        Eq("解析 zip 资源名", "keytrace-v0.2.0-win-x64.zip", info?.ZipAssetName ?? "");
+        True("解析 SHA256SUMS 链接", (info?.ChecksumsUrl ?? "").EndsWith("SHA256SUMS.txt", StringComparison.Ordinal));
+
+        string sums = "deadbeef0123  keytrace-v0.2.0-win-x64.zip\ncafebabe  other.zip\n";
+        Eq("解析对应资源 SHA256", "deadbeef0123", UpdateService.ParseSha256ForAsset(sums, "keytrace-v0.2.0-win-x64.zip") ?? "");
     }
 
     private static void True(string name, bool condition)

@@ -1,0 +1,336 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Net.Http;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace KeyTrace.Updates;
+
+internal sealed record ReleaseInfo(
+    string TagName,
+    string HtmlUrl,
+    string Body,
+    string? ZipAssetName,
+    string? ZipDownloadUrl,
+    string? ChecksumsUrl);
+
+internal sealed record UpdateCheckResult(
+    string CurrentVersion,
+    ReleaseInfo? Latest,
+    bool HasUpdate,
+    string? ErrorMessage);
+
+/// <summary>
+/// 手动触发的 GitHub Releases 检查更新与一键自更新服务。
+/// 严格遵循离线隐私原则：除非用户主动点击「检查更新」，否则绝不发起任何网络请求；
+/// 更新过程仅替换程序目录文件，绝不触碰 ~/.keytrace/ 中的历史记录与配置。
+/// </summary>
+internal static class UpdateService
+{
+    internal const string RepoReleasesPageUrl = "https://github.com/428581985-cyber/keytrace/releases";
+    private const string LatestReleaseApiUrl = "https://api.github.com/repos/428581985-cyber/keytrace/releases/latest";
+
+    internal const string BuiltInChangelog =
+        "v0.1.0\r\n" +
+        "- 100% 本地离线全局按键统计、中英文/双拼错词归因与迷你悬浮状态条。\r\n" +
+        "- 悬浮条分词防截断与错词末尾标点清理，跨应用切换自动隔离上下文。\r\n" +
+        "- 新增手动「检查更新」、更新日志查看与一键校验更新（保留全部本地数据）。";
+
+    public static string GetCurrentVersion()
+    {
+        Assembly assembly = typeof(UpdateService).Assembly;
+        string? info = assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+            ?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            int plus = info.IndexOf('+');
+            string clean = plus >= 0 ? info[..plus] : info;
+            return clean.StartsWith('v') || clean.StartsWith('V') ? clean : "v" + clean;
+        }
+
+        Version? v = assembly.GetName().Version;
+        return v is null ? "v0.1.0" : $"v{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
+    }
+
+    public static bool IsNewerVersion(string currentVersion, string latestVersion)
+    {
+        if (!TryParseSemVer(currentVersion, out Version? cur) ||
+            !TryParseSemVer(latestVersion, out Version? lat))
+        {
+            return false;
+        }
+
+        return lat > cur;
+    }
+
+    internal static bool TryParseSemVer(string raw, out Version? version)
+    {
+        version = null;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+
+        string s = raw.Trim();
+        if (s.StartsWith('v') || s.StartsWith('V'))
+        {
+            s = s[1..];
+        }
+
+        int cut = s.IndexOfAny(['-', '+']);
+        if (cut >= 0)
+        {
+            s = s[..cut];
+        }
+
+        string[] parts = s.Split('.');
+        if (parts.Length < 2 || parts.Length > 3)
+        {
+            return false;
+        }
+
+        if (!int.TryParse(parts[0], out int major) || !int.TryParse(parts[1], out int minor))
+        {
+            return false;
+        }
+
+        int patch = 0;
+        if (parts.Length == 3 && !int.TryParse(parts[2], out patch))
+        {
+            return false;
+        }
+
+        if (major < 0 || minor < 0 || patch < 0)
+        {
+            return false;
+        }
+
+        version = new Version(major, minor, patch);
+        return true;
+    }
+
+    internal static ReleaseInfo? ParseReleaseJson(string json)
+    {
+        using JsonDocument doc = JsonDocument.Parse(json);
+        JsonElement root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        string tagName = root.TryGetProperty("tag_name", out JsonElement tagEl) && tagEl.ValueKind == JsonValueKind.String
+            ? tagEl.GetString() ?? ""
+            : "";
+        if (string.IsNullOrWhiteSpace(tagName))
+        {
+            return null;
+        }
+
+        string htmlUrl = root.TryGetProperty("html_url", out JsonElement urlEl) && urlEl.ValueKind == JsonValueKind.String
+            ? urlEl.GetString() ?? RepoReleasesPageUrl
+            : RepoReleasesPageUrl;
+        string body = root.TryGetProperty("body", out JsonElement bodyEl) && bodyEl.ValueKind == JsonValueKind.String
+            ? bodyEl.GetString() ?? ""
+            : "";
+
+        string? zipName = null;
+        string? zipUrl = null;
+        string? sumsUrl = null;
+        if (root.TryGetProperty("assets", out JsonElement assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement asset in assetsEl.EnumerateArray())
+            {
+                string name = asset.TryGetProperty("name", out JsonElement nEl) && nEl.ValueKind == JsonValueKind.String
+                    ? nEl.GetString() ?? ""
+                    : "";
+                string dl = asset.TryGetProperty("browser_download_url", out JsonElement dEl) && dEl.ValueKind == JsonValueKind.String
+                    ? dEl.GetString() ?? ""
+                    : "";
+                if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(dl))
+                {
+                    continue;
+                }
+
+                if (name.Equals("SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase))
+                {
+                    sumsUrl = dl;
+                }
+                else if (name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                {
+                    bool isPreferred = name.Contains("win-x64", StringComparison.OrdinalIgnoreCase);
+                    if (zipUrl is null || isPreferred)
+                    {
+                        zipName = name;
+                        zipUrl = dl;
+                    }
+                }
+            }
+        }
+
+        return new ReleaseInfo(tagName, htmlUrl, body, zipName, zipUrl, sumsUrl);
+    }
+
+    internal static string? ParseSha256ForAsset(string sumsText, string assetName)
+    {
+        if (string.IsNullOrWhiteSpace(sumsText) || string.IsNullOrWhiteSpace(assetName))
+        {
+            return null;
+        }
+
+        using StringReader reader = new(sumsText);
+        string? line;
+        while ((line = reader.ReadLine()) is not null)
+        {
+            string trimmed = line.Trim();
+            if (trimmed.Length == 0)
+            {
+                continue;
+            }
+
+            string[] parts = trimmed.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2)
+            {
+                string filePart = parts[^1].TrimStart('*');
+                if (filePart.Equals(assetName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return parts[0].ToLowerInvariant();
+                }
+            }
+        }
+
+        return null;
+    }
+
+    public static async Task<UpdateCheckResult> CheckLatestAsync(CancellationToken ct = default)
+    {
+        string current = GetCurrentVersion();
+        try
+        {
+            using HttpClient http = CreateHttpClient();
+            using HttpResponseMessage resp = await http.GetAsync(LatestReleaseApiUrl, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return new UpdateCheckResult(current, null, false, $"GitHub API 返回 {(int)resp.StatusCode}，可稍后重试或打开发布页手动查看。");
+            }
+
+            string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            ReleaseInfo? release = ParseReleaseJson(json);
+            if (release is null)
+            {
+                return new UpdateCheckResult(current, null, false, "未能解析版本信息。");
+            }
+
+            bool hasUpdate = IsNewerVersion(current, release.TagName);
+            return new UpdateCheckResult(current, release, hasUpdate, null);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            return new UpdateCheckResult(current, null, false, "无法连接 GitHub（离线或网络超时），可点击下方按钮手动打开发布页。");
+        }
+        catch (Exception ex)
+        {
+            return new UpdateCheckResult(current, null, false, $"检查更新失败：{ex.Message}");
+        }
+    }
+
+    public static async Task<(bool Ok, string Message)> DownloadAndApplyUpdateAsync(
+        ReleaseInfo release,
+        IProgress<string>? progress,
+        Action requestExit,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(release.ZipDownloadUrl) || string.IsNullOrWhiteSpace(release.ZipAssetName))
+        {
+            return (false, "该版本未附带 Windows 压缩包，请打开发布页手动下载。");
+        }
+
+        string? exePath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+        {
+            return (false, "无法定位当前程序路径，请打开发布页手动更新。");
+        }
+
+        string appDir = Path.GetDirectoryName(exePath) ?? "";
+        string stageRoot = Path.Combine(Path.GetTempPath(), "keytrace-update-" + Guid.NewGuid().ToString("N")[..8]);
+        string zipPath = Path.Combine(stageRoot, release.ZipAssetName);
+        string extractDir = Path.Combine(stageRoot, "extract");
+        Directory.CreateDirectory(stageRoot);
+
+        try
+        {
+            using HttpClient http = CreateHttpClient(timeoutSeconds: 120);
+            progress?.Report($"正在下载 {release.ZipAssetName}…");
+            byte[] zipBytes = await http.GetByteArrayAsync(release.ZipDownloadUrl, ct).ConfigureAwait(false);
+            await File.WriteAllBytesAsync(zipPath, zipBytes, ct).ConfigureAwait(false);
+
+            if (!string.IsNullOrWhiteSpace(release.ChecksumsUrl))
+            {
+                progress?.Report("正在校验 SHA256…");
+                string sumsText = await http.GetStringAsync(release.ChecksumsUrl, ct).ConfigureAwait(false);
+                string? expected = ParseSha256ForAsset(sumsText, release.ZipAssetName);
+                if (!string.IsNullOrWhiteSpace(expected))
+                {
+                    string actual = Convert.ToHexString(SHA256.HashData(zipBytes)).ToLowerInvariant();
+                    if (!actual.Equals(expected, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return (false, "SHA256 校验失败，已中止更新以保障安全。");
+                    }
+                }
+            }
+
+            progress?.Report("正在解压并准备重启…");
+            ZipFile.ExtractToDirectory(zipPath, extractDir, overwriteFiles: true);
+            string[] foundExes = Directory.GetFiles(extractDir, "keytrace.exe", SearchOption.AllDirectories);
+            if (foundExes.Length == 0)
+            {
+                return (false, "压缩包中未找到 keytrace.exe，请打开发布页手动更新。");
+            }
+
+            string sourceDir = Path.GetDirectoryName(foundExes[0]) ?? extractDir;
+            string scriptPath = Path.Combine(stageRoot, "apply-update.cmd");
+            int currentPid = Environment.ProcessId;
+            string script =
+                "@echo off\r\n" +
+                ":wait\r\n" +
+                $"tasklist /FI \"PID eq {currentPid}\" 2>nul | find \"{currentPid}\" >nul\r\n" +
+                "if not errorlevel 1 (\r\n" +
+                "  timeout /t 1 /nobreak >nul\r\n" +
+                "  goto wait\r\n" +
+                ")\r\n" +
+                $"xcopy /E /Y /Q \"{sourceDir}\\*\" \"{appDir}\\\" >nul\r\n" +
+                $"start \"\" \"{exePath}\" run\r\n" +
+                $"rmdir /S /Q \"{stageRoot}\" >nul 2>nul\r\n";
+            await File.WriteAllTextAsync(scriptPath, script, Encoding.ASCII, ct).ConfigureAwait(false);
+
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/c \"{scriptPath}\"",
+                CreateNoWindow = true,
+                UseShellExecute = false,
+            });
+
+            requestExit();
+            return (true, "正在重启完成更新…");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"更新失败：{ex.Message}");
+        }
+    }
+
+    private static HttpClient CreateHttpClient(int timeoutSeconds = 12)
+    {
+        HttpClient http = new() { Timeout = TimeSpan.FromSeconds(timeoutSeconds) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"KeyTrace-Desktop/{GetCurrentVersion()}");
+        http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+        return http;
+    }
+}

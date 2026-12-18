@@ -12,6 +12,7 @@ internal sealed class TrayApplication : IDisposable
 {
     internal const string OpenDashboardMenuText = "查看统计看板";
     internal const string OpenWebPracticeMenuText = "打开网页练习";
+    internal const string CheckUpdateMenuText = "检查更新与日志";
 
     private const string AppName = "KeyTrace";
 
@@ -50,6 +51,7 @@ internal sealed class TrayApplication : IDisposable
             showWebPractice,
             onOpenDashboard: () => OpenDashboardRequested?.Invoke(),
             onOpenWebPractice: () => OpenWebPracticeRequested?.Invoke(),
+            onCheckUpdate: () => CheckUpdateRequested?.Invoke(),
             onExit: () => ExitRequested?.Invoke());
 
         _tray = new NotifyIcon
@@ -78,7 +80,8 @@ internal sealed class TrayApplication : IDisposable
         bool showWebPractice,
         Action onOpenDashboard,
         Action onOpenWebPractice,
-        Action onExit)
+        Action onExit,
+        Action? onCheckUpdate = null)
     {
         ContextMenuStrip menu = new();
         menu.Items.Add(statusItem);
@@ -92,6 +95,7 @@ internal sealed class TrayApplication : IDisposable
             menu.Items.Add(new ToolStripMenuItem(OpenWebPracticeMenuText, null, (_, _) => onOpenWebPractice()));
         }
 
+        menu.Items.Add(new ToolStripMenuItem(CheckUpdateMenuText, null, (_, _) => onCheckUpdate?.Invoke()));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new ToolStripMenuItem("退出", null, (_, _) => onExit()));
         return menu;
@@ -102,6 +106,7 @@ internal sealed class TrayApplication : IDisposable
     public event Action? ToggleMiniHudRequested;
     public event Action? TogglePauseRequested;
     public event Action? OpenWebPracticeRequested;
+    public event Action? CheckUpdateRequested;
     public event Action? ExitRequested;
 
     public void SetPaused(bool paused)
