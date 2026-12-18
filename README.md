@@ -1,87 +1,79 @@
 # KeyTrace
 
-> **Local-first global keystroke telemetry & typo-attribution engine for Windows** — captures real-world typing with Raw Input and UI Automation diffs, separates motor slips from structural rewording, and generates targeted drills completely offline.
+> **Windows 本地优先的全局击键采集与科学错键归因引擎**：用 Raw Input 采集全局击键，用 UI Automation 读上屏文字，从日常工作中找出训练器看不见的真短板。
 
-**English** · [简体中文](README.zh-CN.md) · 🌐 **[Official Website (keytrace.me)](https://keytrace.me)** · ⚡ **[Practice Online (app.keytrace.me)](https://app.keytrace.me)** · 💬 **[Issues](https://github.com/428581985-cyber/keytrace/issues)**
+**简体中文** · [English](README.en.md) · 🌐 **[官方网站 (keytrace.me)](https://keytrace.me)** · ⚡ **[在线直接练习 (app.keytrace.me)](https://app.keytrace.me)** · 💬 **[提交 Issue](https://github.com/428581985-cyber/keytrace/issues)**
 
 [![Website](https://img.shields.io/badge/Website-keytrace.me-10b981.svg)](https://keytrace.me)
-[![Online App](https://img.shields.io/badge/Practice%20Online-app.keytrace.me-059669.svg)](https://app.keytrace.me)
+[![Online App](https://img.shields.io/badge/在线练习-app.keytrace.me-059669.svg)](https://app.keytrace.me)
 [![CI](https://github.com/428581985-cyber/keytrace/actions/workflows/ci.yml/badge.svg)](https://github.com/428581985-cyber/keytrace/actions/workflows/ci.yml)
 [![Release](https://github.com/428581985-cyber/keytrace/actions/workflows/release.yml/badge.svg)](https://github.com/428581985-cyber/keytrace/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6.svg)](#installation)
-[![Local-First](https://img.shields.io/badge/Privacy-100%25%20Local%20JSONL-teal.svg)](#privacy--security-disclosure)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6.svg)](#下载与打包)
+[![Local-First](https://img.shields.io/badge/Privacy-100%25%20Local%20JSONL-teal.svg)](#隐私与安全声明)
 [![Web Companion](https://img.shields.io/badge/Suite-KeyTrace%20Web%20(AGPL--3.0)-blue.svg)](https://github.com/428581985-cyber/keytrace-web)
 
 > [!TIP]
-> **Looking for the full interactive web typing trainer + collector in one click?**
-> Install **[KeyTrace Suite](https://github.com/428581985-cyber/keytrace-web)** (`KeyTrace` + `KeyTrace Web` bundled together with zero double setup):
+> **如果你希望一步安装「网页自适应训练器 + 桌面实时采集器」全套闭环体验：**
+> 推荐直接从 **[KeyTrace Web](https://github.com/428581985-cyber/keytrace-web)** 一键安装整合包 **KeyTrace Suite**（无需分别下载配置两个仓库）：
 > ```powershell
 > irm https://raw.githubusercontent.com/428581985-cyber/keytrace-web/main/scripts/install-suite.ps1 | iex
 > ```
-> Or keep reading below if you only want the lightweight standalone Windows desktop collector, CLI analyzer, and zero-dependency HTML reports.
+> 若你只需要轻量独立的 Windows 采集器、离线 HTML 统计看板或 CLI 命令行工具，请继续阅读下文。
 
-> [!IMPORTANT]
-> **Privacy & Security Disclosure**
-> 1. **100% Local Storage, Zero Network Uploads**: Every keystroke and committed snippet stays strictly on your local disk (`%USERPROFILE%\.keytrace\`). KeyTrace never telephones home, never opens outbound sockets, disables autostart by default, ships a built-in password-manager/banking exclusion list, and supports keycode-only capture (`--no-text` / `"captureText": false`).
-> 2. **Antivirus False-Positive Notice**: Because global Raw Input + UIA reading resembles keylogger heuristics, antivirus scanners may flag unsigned binaries. The complete C# source is auditable and builds reproducibly from source.
+KeyTrace **100% 独立可用**：自带原生桌面实时窗口、系统托盘控制、零外链离线 HTML 统计看板与单文件双拼练习页，无需后端或联网。也可按需在 `config.json` 中设置 `webPracticeUrl` 接入独立的配套网页训练器 **[keytrace-web](https://github.com/428581985-cyber/keytrace-web)**（AGPL-3.0 许可）。
 
----
+> **隐私与安全声明**
+> 1. 本工具会记录你的击键，**全部数据只存在本地、不联网、不上传**。默认不自启，且内置密码管理器/银行客户端排除名单与 `--no-text` 纯键码模式。
+> 2. 它的行为特征接近键盘记录器，杀软可能会误报拦截；源码完全公开，你可以自己编译与审计。
 
-## Live Floating HUD & Attribution Demo
-
-<p align="center">
-  <img src="assets/demo-mini-hud.gif" alt="KeyTrace Floating Mini HUD live typo, thinking-pause, and rewording attribution demo" width="840" />
-</p>
-
-> Live floating HUD capturing real-world Notepad typing: highlights genuine slips (`错词「keytrace」R→A`), filters thinking pauses (`停顿 3.1s · 改措辞`) and multi-backspace edits (`连删 9 次 · 改措辞`), and returns to `✓ 流畅` without polluting weak-key stats.
+## 悬浮条实时归因演示
 
 <p align="center">
-  <img src="assets/demo-web-trainer.gif" alt="KeyTrace Web adaptive Shuangpin typing trainer live demo" width="824" />
+  <img src="assets/demo-mini-hud.gif" alt="KeyTrace 悬浮条实时识别字词、错键归因与改措辞过滤演示" width="840" />
 </p>
 
-> Paired adaptive web trainer (`app.keytrace.me` / KeyTrace Suite): real-time Shuangpin initials/finals targeting, weak-key highlights, and background daily telemetry sync.
+> 实机在记事本中的实时捕捉效果：精准抓出真手滑（`错词「keytrace」R→A`），自动过滤思考停顿（`停顿 · 改措辞`）与连续退格改词（`连删 9 次 · 改措辞`），上屏后回归 `✓ 流畅`。
 
-## Why KeyTrace Exists
+| 网页端 · 中文小鹤双拼（声韵解耦 + 监控联动） | 网页端 · 英文盲打（屏蔽中文输入法干扰） |
+| :---: | :---: |
+| ![中文双拼自适应练习演示](assets/demo-zh-practice.webp) | ![英文盲打自适应练习演示](assets/demo-en-practice.webp) |
 
-Synthetic typing trainers (like `keybr.com` and typing speed tests) only observe you inside short, clean practice prompts. They miss what actually slows you down across 8 hours of IDE coding, chat, and Chinese Shuangpin/Pinyin prose:
+> 配套网页自适应训练器（`app.keytrace.me` / KeyTrace Suite）：声韵解耦双拼练习、英文免切换输入法盲打，与桌面日常监控自动闭环联动。
 
-- Backspaces consumed by awkward bracket/symbol chords (`{` vs `[`, `_`, `=>`)
-- Heavy-tail hesitation spikes right before unfamiliar Pinyin syllables
-- Candidate selection mistakes vs. genuine motor key misses in Chinese IMEs
+## 为什么做这个工具
 
-**KeyTrace is 100% self-contained** — bundling a native Win32/tray real-time telemetry window, daily JSONL event rotation, confirmed-typo attribution, CLI exporters, a single-file offline HTML analytics dashboard, and a single-file adaptive Shuangpin drill page. When paired with **[keytrace-web](https://github.com/428581985-cyber/keytrace-web)** (via `config.json` `webPracticeUrl` or **KeyTrace Suite**), real daily bottlenecks drive your browser lessons automatically.
+keybr 这类传统训练器只在它自己的练习题里测你。真实工作中打什么、错在哪、哪些符号/双拼键其实按得吃力，它完全看不见，也不管中文双拼声韵冲突与编程符号。
 
----
+我自己的真实案例：合成练习里练了 12 天，准确率看似 92%；但日常真实输入里退格率占到 9%，还有很多隔了近一秒才按出来的犹豫键。看不见这些真实短板，练习就会陷入平台期。
 
-## Scientific Attribution Highlights
+## 科学归因与工程特性
 
-Most keystroke loggers corrupt metrics by treating every `Backspace` as a finger typo and averaging heavy-tailed timings. KeyTrace implements empirical HCI safeguards (documented in [`docs/stats-schema.md`](docs/stats-schema.md)):
+为避免「只要按了退格就误判成手滑」导致排名失真，KeyTrace 落地了多项基于打字归因研究的过滤机制（详见 [docs/stats-schema.md](docs/stats-schema.md)）：
 
-- **Individualized Inputlog Pause Threshold**: Caps per-key pause gates at $\min(\text{keyMedian} \times 3,\ \text{globalP50} \times 2)$ (inspired by Leijten & Van Waes, 2013) so structural thinking pauses on `Tab`/`Enter`/`;` are separated from motor errors.
-- **Confirmed-Correction Gate**: Splits confirmed replacement typos (`typos`) from unreplaced deletions (`typosUnreplaced`, such as typing `{` and deleting it while refactoring) and chained `collateral` deletions.
-- **Chinese Two-Layer Attribution**: Uses IME composition states (`comp`) + Windows registry Shuangpin detection (`ImeConfig` for built-in & custom DoublePinyin schemes) to separate **Pinyin motor slips** from **candidate-selection errors** (empty-buffer backspace within `3 s` of Hanzi commit).
-- **Bulk-Commit & Synthetic Filtering**: Rejects multi-character pastes (`keys == 0`), IDE autocomplete insertions (`printable > keys`), keyboard shortcuts, password managers, and `keybd_event` synthetic inputs (`sc == 0`).
-- **Blind Gold-Label Calibration (`keytrace label`)**: Generates unlabeled human-annotation CSVs alongside a hidden machine-judgment key so precision (`>= 0.8`) and recall (`>= 0.7`) can be audited without confirmation bias.
+- **Inputlog 个体化停顿门槛**：单键停顿阈值取 `min(该键 IKI 中位数 × 3, 全局 p50 × 2)`，防止 `Tab`/`Enter`/`;` 上的思考停顿伪装成打错或漏判。
+- **确认纠错闸门**：严格区分「删掉后原位补打其它字符（`typos`，计入弱键）」与「删掉不补的结构修改（`typosUnreplaced`，如敲了 `{` 后改代码删掉，不污染排名）」及连带删字（`collateral`）。
+- **中文拼音层 vs. 选字层分离**：结合 `comp` 组字中间态事件与 Windows 注册表双拼方案读取（内置及自定义槽位），把拼音层打错和选字框错字（上屏 3 秒内空缓冲区退格）分开计数。
+- **批量上屏与合成事件过滤**：剔除 `keys == 0` 粘贴、`printable > keys` 的 IDE 自动补全、快捷键及 `sc == 0` 合成按键。
+- **盲标校准工具（`keytrace label`）**：导出无机器判定的盲标表，用真金标核验归因精度，杜绝确认偏误。
 
----
+## 下载与打包
 
-## Installation
+### 从 GitHub Releases 下载独立版
 
-### Download Standalone Release (Windows x64)
-
-Download `KeyTrace-<version>-win-x64.zip` and `SHA256SUMS.txt` from [Releases](https://github.com/428581985-cyber/keytrace/releases) (single self-contained .NET 8 executable with embedded Hanzi lexicon and icons — no .NET SDK required):
+前往本仓库 [Releases](https://github.com/428581985-cyber/keytrace/releases) 下载 `KeyTrace-<version>-win-x64.zip` 与 `SHA256SUMS.txt`（自包含单文件构建，已内置 .NET 8 运行时与字表/图标，无需预装 .NET SDK）：
 
 ```powershell
 Get-FileHash .\KeyTrace-v0.1.0-win-x64.zip -Algorithm SHA256
 ```
 
-- Run `keytrace run` to start tray collection (left-click opens real-time hourly histogram window; right-click opens offline HTML dashboard; `Ctrl+Alt+P` pauses anytime).
-- Optionally run `scripts\install-task.bat` to register an elevated startup task (captures elevated/Admin windows).
+解压后即可使用：
+- 运行 `keytrace run` 启动常驻托盘录制（托盘左键打开实时统计窗口，右键一键打开离线统计看板），或双击 `keytrace.exe`。
+- 如需开机以最高权限自启（捕获管理员窗口内的击键），可运行解压目录中的 `scripts\install-task.bat`。
 
-### Package Locally From Source
+### 本地构建与打包
 
-Requirements: Windows + [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).
+环境要求：Windows + [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)。
 
 ```powershell
 dotnet build -c Release
@@ -89,35 +81,28 @@ dotnet run --project tests/KeyTrace.Tests -c Release
 powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1 -Version v0.1.0
 ```
 
----
-
-## CLI Quick Reference
+## 常用命令
 
 ```bash
-keytrace run                         # Tray daemon + global hotkey (Ctrl+Alt+P pause)
-keytrace ui                          # Open/focus live desktop telemetry window
+keytrace run                         # 常驻录制与托盘控制，Ctrl+Alt+P 暂停
+keytrace ui                          # 打开或唤醒桌面实时窗口
 keytrace pause | resume | stop
 
-keytrace stats                       # Last 7 days -> ~/.keytrace/stats.json + typos.jsonl
-keytrace stats --since all           # Full local history
-keytrace stats --acc-threshold 95    # Enforce accuracy guardrail alert
+keytrace stats                       # 统计最近 7 天 -> ~/.keytrace/stats.json + typos.jsonl
+keytrace stats --since all           # 全部历史
+keytrace stats --acc-threshold 95    # 准确率低于阈值时打印护栏提醒
 
-keytrace label                       # Export blind calibration sheet (human vs machine key)
-keytrace export --format csv         # UTF-8 CSV per-key report (also: keybr | json)
+keytrace label                       # 导出盲标校准表
+keytrace export --format csv         # 导出 CSV（还支持 keybr / json）
 
-keytrace words                       # Targeted Chinese Shuangpin weak-key practice strings
-keytrace words --lang sym            # Targeted programming symbol strings
+keytrace words                       # 生成弱键中文双拼练习串
+keytrace words --lang sym            # 生成弱符号编程练习串
 
-keytrace dashboard                   # Single-file zero-dependency HTML report (report.html)
-keytrace drill                       # Single-file adaptive Shuangpin drill (drill.html)
-keytrace drill --record result.json  # Feed drill outcomes back into adaptive selection
+keytrace dashboard                   # 生成零外链单文件 HTML 统计看板
+keytrace drill                       # 生成单文件双拼练习页（支持 --record 回流）
 ```
 
----
-
-## Configuration (`%USERPROFILE%\.keytrace\config.json`)
-
-Optional; falls back safely to defaults when omitted:
+## 可选配置（`%USERPROFILE%\.keytrace\config.json`）
 
 ```json
 {
@@ -129,19 +114,10 @@ Optional; falls back safely to defaults when omitted:
 }
 ```
 
-- `webPracticeUrl`: Optional companion trainer URL (e.g., `http://localhost:3000` when paired with **[keytrace-web](https://github.com/428581985-cyber/keytrace-web)** — auto-configured by KeyTrace Suite).
+- `captureText`：是否采集 UIA 上屏文字；设为 `false` 即等同纯键码模式。
+- `imeOverride`：手动指定方案（如 `"shuangpin/xiaohe"`、`"full-pinyin"`）；默认自动读取 Windows 注册表。
+- `webPracticeUrl`：配套网页训练器地址（例如本地或自部署的 **[keytrace-web](https://github.com/428581985-cyber/keytrace-web)**，使用 KeyTrace Suite 会自动写入 `http://localhost:3000`）。
 
----
+## 许可
 
-## Documentation & AI Agent Index
-
-- [Agent & RAG Index (`llms.txt`)](llms.txt)
-- [Event Log Schema (`docs/event-schema.md`)](docs/event-schema.md)
-- [Attribution & Statistics Spec (`docs/stats-schema.md`)](docs/stats-schema.md)
-- [Practice Material Generation (`docs/practice-materials.md`)](docs/practice-materials.md)
-- [App Compatibility Matrix (`docs/app-matrix.md`)](docs/app-matrix.md)
-
-## License
-
-- **KeyTrace**: [MIT License](LICENSE) (third-party attributions in [NOTICE](NOTICE)).
-- **KeyTrace Web** (companion web trainer): [428581985-cyber/keytrace-web](https://github.com/428581985-cyber/keytrace-web) is an independent repository licensed under **GNU AGPL-3.0**.
+[MIT](LICENSE)（第三方数据与思路署名见 [NOTICE](NOTICE)）。可选配套网页项目 [keytrace-web](https://github.com/428581985-cyber/keytrace-web) 为独立仓库，采用 AGPL-3.0 许可。
