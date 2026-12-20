@@ -459,7 +459,7 @@ internal sealed class UpdateDialog : Window
 
     private void OpenReleasePage()
     {
-        string url = _latestRelease?.HtmlUrl ?? UpdateService.RepoReleasesPageUrl;
+        string url = _latestRelease?.HtmlUrl ?? UpdateService.ActiveReleasesPageUrl;
         try
         {
             Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });

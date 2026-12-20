@@ -18,7 +18,8 @@ internal sealed record ReleaseInfo(
     string Body,
     string? ZipAssetName,
     string? ZipDownloadUrl,
-    string? ChecksumsUrl);
+    string? ChecksumsUrl,
+    bool IsSuiteInstaller = false);
 
 internal sealed record UpdateCheckResult(
     string CurrentVersion,
@@ -34,9 +35,34 @@ internal sealed record UpdateCheckResult(
 internal static class UpdateService
 {
     internal const string RepoReleasesPageUrl = "https://github.com/428581985-cyber/keytrace/releases";
+    internal const string SuiteReleasesPageUrl = "https://github.com/428581985-cyber/keytrace-web/releases";
     private const string LatestReleaseApiUrl = "https://api.github.com/repos/428581985-cyber/keytrace/releases/latest";
+    private const string LatestSuiteReleaseApiUrl = "https://api.github.com/repos/428581985-cyber/keytrace-web/releases/latest";
+
+    internal static string? TryGetSuiteRoot()
+    {
+        string? exeDir = Path.GetDirectoryName(Environment.ProcessPath);
+        if (string.IsNullOrWhiteSpace(exeDir))
+        {
+            return null;
+        }
+
+        string? suiteRoot = Path.GetDirectoryName(exeDir);
+        if (string.IsNullOrWhiteSpace(suiteRoot))
+        {
+            return null;
+        }
+
+        return File.Exists(Path.Combine(suiteRoot, "web", "index.js")) ? suiteRoot : null;
+    }
+
+    internal static bool IsSuiteInstall => TryGetSuiteRoot() is not null;
+
+    internal static string ActiveReleasesPageUrl => IsSuiteInstall ? SuiteReleasesPageUrl : RepoReleasesPageUrl;
 
     internal const string BuiltInChangelog =
+        "v0.2.4\r\n" +
+        "- 套件模式支持双端一键联动自更新：在 KeyTrace Suite 中点击「下载并更新」将自动同步升级桌面端、本地网页与启动脚本，全程保留全部本地打字数据。\r\n\r\n" +
         "v0.2.3\r\n" +
         "- 默认开启开机自动启动与每天自动检查更新（启动 1 分钟后检查一次，此后每 24 小时检查一次）。\r\n" +
         "- 设置页内「立即检查更新」原地展示状态与富文本更新日志，无更新不弹窗；有更新弹窗新增「下载并更新」与「不再提示此版本」。\r\n" +
@@ -57,6 +83,32 @@ internal static class UpdateService
         "- 100% 本地离线全局按键统计、中英文/双拼错词归因与迷你悬浮状态条。";
 
     public static string GetCurrentVersion()
+    {
+        string? suiteRoot = TryGetSuiteRoot();
+        if (!string.IsNullOrWhiteSpace(suiteRoot))
+        {
+            string verFile = Path.Combine(suiteRoot, "suite-version.txt");
+            if (File.Exists(verFile))
+            {
+                try
+                {
+                    string raw = File.ReadAllText(verFile, Encoding.UTF8).Trim();
+                    if (!string.IsNullOrWhiteSpace(raw))
+                    {
+                        return raw.StartsWith('v') || raw.StartsWith('V') ? raw : "v" + raw;
+                    }
+                }
+                catch
+                {
+                    // Fall back to desktop assembly version
+                }
+            }
+        }
+
+        return GetDesktopVersion();
+    }
+
+    public static string GetDesktopVersion()
     {
         Assembly assembly = typeof(UpdateService).Assembly;
         string? info = assembly
@@ -130,7 +182,7 @@ internal static class UpdateService
         return true;
     }
 
-    internal static ReleaseInfo? ParseReleaseJson(string json)
+    internal static ReleaseInfo? ParseReleaseJson(string json, bool preferSuiteInstaller = false)
     {
         using JsonDocument doc = JsonDocument.Parse(json);
         JsonElement root = doc.RootElement;
@@ -147,15 +199,17 @@ internal static class UpdateService
             return null;
         }
 
+        string defaultPage = preferSuiteInstaller ? SuiteReleasesPageUrl : RepoReleasesPageUrl;
         string htmlUrl = root.TryGetProperty("html_url", out JsonElement urlEl) && urlEl.ValueKind == JsonValueKind.String
-            ? urlEl.GetString() ?? RepoReleasesPageUrl
-            : RepoReleasesPageUrl;
+            ? urlEl.GetString() ?? defaultPage
+            : defaultPage;
         string body = root.TryGetProperty("body", out JsonElement bodyEl) && bodyEl.ValueKind == JsonValueKind.String
             ? bodyEl.GetString() ?? ""
             : "";
 
-        string? zipName = null;
-        string? zipUrl = null;
+        string? assetName = null;
+        string? assetUrl = null;
+        bool isSuiteInstaller = false;
         string? sumsUrl = null;
         if (root.TryGetProperty("assets", out JsonElement assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
         {
@@ -176,19 +230,29 @@ internal static class UpdateService
                 {
                     sumsUrl = dl;
                 }
-                else if (name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                else if (preferSuiteInstaller &&
+                    name.StartsWith("KeyTrace-Suite-Setup-", StringComparison.OrdinalIgnoreCase) &&
+                    name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                 {
-                    bool isPreferred = name.Contains("win-x64", StringComparison.OrdinalIgnoreCase);
-                    if (zipUrl is null || isPreferred)
+                    assetName = name;
+                    assetUrl = dl;
+                    isSuiteInstaller = true;
+                }
+                else if (!isSuiteInstaller && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                {
+                    bool isPreferred = preferSuiteInstaller
+                        ? name.StartsWith("KeyTrace-Suite-", StringComparison.OrdinalIgnoreCase)
+                        : name.Contains("win-x64", StringComparison.OrdinalIgnoreCase);
+                    if (assetUrl is null || isPreferred)
                     {
-                        zipName = name;
-                        zipUrl = dl;
+                        assetName = name;
+                        assetUrl = dl;
                     }
                 }
             }
         }
 
-        return new ReleaseInfo(tagName, htmlUrl, body, zipName, zipUrl, sumsUrl);
+        return new ReleaseInfo(tagName, htmlUrl, body, assetName, assetUrl, sumsUrl, isSuiteInstaller);
     }
 
     internal static string? ParseSha256ForAsset(string sumsText, string assetName)
@@ -224,18 +288,20 @@ internal static class UpdateService
 
     public static async Task<UpdateCheckResult> CheckLatestAsync(CancellationToken ct = default)
     {
+        bool suiteMode = IsSuiteInstall;
         string current = GetCurrentVersion();
+        string apiUrl = suiteMode ? LatestSuiteReleaseApiUrl : LatestReleaseApiUrl;
         try
         {
             using HttpClient http = CreateHttpClient();
-            using HttpResponseMessage resp = await http.GetAsync(LatestReleaseApiUrl, ct).ConfigureAwait(false);
+            using HttpResponseMessage resp = await http.GetAsync(apiUrl, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 return new UpdateCheckResult(current, null, false, $"GitHub API 返回 {(int)resp.StatusCode}，可稍后重试或打开发布页手动查看。");
             }
 
             string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            ReleaseInfo? release = ParseReleaseJson(json);
+            ReleaseInfo? release = ParseReleaseJson(json, preferSuiteInstaller: suiteMode);
             if (release is null)
             {
                 return new UpdateCheckResult(current, null, false, "未能解析版本信息。");
@@ -297,6 +363,42 @@ internal static class UpdateService
                         return (false, "SHA256 校验失败，已中止更新以保障安全。");
                     }
                 }
+            }
+
+            if (release.IsSuiteInstaller)
+            {
+                string suiteRoot = TryGetSuiteRoot() ?? Path.GetDirectoryName(appDir) ?? appDir;
+                string suiteScriptPath = Path.Combine(stageRoot, "apply-suite-update.cmd");
+                int suitePid = Environment.ProcessId;
+                string suiteScript =
+                    "@echo off\r\n" +
+                    ":wait\r\n" +
+                    $"tasklist /FI \"PID eq {suitePid}\" 2>nul | find \"{suitePid}\" >nul\r\n" +
+                    "if not errorlevel 1 (\r\n" +
+                    "  timeout /t 1 /nobreak >nul\r\n" +
+                    "  goto wait\r\n" +
+                    ")\r\n" +
+                    $"powershell -NoProfile -ExecutionPolicy Bypass -Command \"Get-CimInstance Win32_Process -Filter \\\"Name='node.exe'\\\" | Where-Object {{ $_.CommandLine -like '*{suiteRoot.Replace("'", "''")}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}\" >nul 2>nul\r\n" +
+                    "timeout /t 1 /nobreak >nul\r\n" +
+                    $"\"{zipPath}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR=\"{suiteRoot}\"\r\n" +
+                    $"if exist \"{suiteRoot}\\Start-KeyTrace-Suite.bat\" (\r\n" +
+                    $"  start \"\" /min \"{suiteRoot}\\Start-KeyTrace-Suite.bat\"\r\n" +
+                    ") else (\r\n" +
+                    $"  start \"\" \"{exePath}\" run\r\n" +
+                    ")\r\n" +
+                    $"rmdir /S /Q \"{stageRoot}\" >nul 2>nul\r\n";
+                await File.WriteAllTextAsync(suiteScriptPath, suiteScript, Encoding.ASCII, ct).ConfigureAwait(false);
+
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/c \"{suiteScriptPath}\"",
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                });
+
+                requestExit();
+                return (true, "正在静默升级套件（桌面端与本地网页），完成后自动重启…");
             }
 
             progress?.Report("正在解压并准备重启…");
