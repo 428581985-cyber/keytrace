@@ -635,6 +635,7 @@ internal static class Program
             Eq("默认状态显示模式为桌面悬浮条", "floating", def.HudMode);
             True("默认展开悬浮条识别详情", def.MiniHudExpanded);
             True("默认开启 UIA 文本采集", def.CaptureText);
+            True("默认仅在文本输入框内录制", def.OnlyRecordTextInputs);
             True("默认开机静默启动", def.StartSilentOnBoot);
             True("默认启用全局热键", def.EnableGlobalHotkey);
             True("默认开启启动自动检查更新", def.AutoCheckUpdates);
@@ -700,6 +701,14 @@ internal static class Program
             True("损坏 JSON 回落默认悬浮条设置", broken.ShowMiniHud);
             True("损坏 JSON 回落默认展开悬浮条", broken.MiniHudExpanded);
             True("损坏 JSON 回落默认开启文本采集", broken.CaptureText);
+            False("Ctrl+C 快捷键不录进日志", RawInputCollector.ShouldRecordKeyEvent('C', 0b0010));
+            False("Alt+Tab 快捷键不录进日志", RawInputCollector.ShouldRecordKeyEvent(0x09, 0b0100));
+            False("Win+D 快捷键不录进日志", RawInputCollector.ShouldRecordKeyEvent('D', 0b1000));
+            False("F5 功能键不录进日志", RawInputCollector.ShouldRecordKeyEvent(0x74, 0));
+            True("Shift+A 正常大写字母照常录制", RawInputCollector.ShouldRecordKeyEvent('A', 0b0001));
+            True("普通字母键照常录制", RawInputCollector.ShouldRecordKeyEvent('K', 0));
+            True("浏览器进程被识别为浏览器", UiTextSampler.IsBrowserExe("msedge.exe"));
+            False("终端进程不被误判为浏览器", UiTextSampler.IsBrowserExe("WindowsTerminal.exe"));
             True("损坏 JSON 回落默认无网页地址", broken.WebPracticeUrl is null);
         }
         finally

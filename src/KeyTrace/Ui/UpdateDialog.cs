@@ -23,6 +23,8 @@ internal sealed class UpdateDialog : Window
         RegexOptions.Compiled);
 
     private readonly TextBlock _statusText;
+    private readonly Border _progressTrack;
+    private readonly Border _progressFill;
     private readonly StackPanel _notesPanel;
     private readonly Button _updateBtn;
     private readonly Button _ignoreBtn;
@@ -64,7 +66,7 @@ internal sealed class UpdateDialog : Window
         StackPanel header = new() { Margin = new Thickness(0, 0, 0, 12) };
         header.Children.Add(new TextBlock
         {
-            Text = $"KeyTrace {UpdateService.GetCurrentVersion()}",
+            Text = UpdateService.GetDisplayVersionLabel(),
             FontSize = 16,
             FontWeight = FontWeights.SemiBold,
             Foreground = DarkTheme.TextBrush,
@@ -79,6 +81,26 @@ internal sealed class UpdateDialog : Window
             TextWrapping = TextWrapping.Wrap,
         };
         header.Children.Add(_statusText);
+
+        _progressFill = new Border
+        {
+            Background = DarkTheme.GreenBrush,
+            CornerRadius = new CornerRadius(3.5),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Width = 0,
+        };
+        _progressTrack = new Border
+        {
+            Height = 7,
+            Background = DarkTheme.ElevatedBrush,
+            BorderBrush = DarkTheme.BorderBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(3.5),
+            Margin = new Thickness(0, 8, 0, 0),
+            Visibility = Visibility.Collapsed,
+            Child = _progressFill,
+        };
+        header.Children.Add(_progressTrack);
         Grid.SetRow(header, 0);
         root.Children.Add(header);
 
@@ -170,7 +192,8 @@ internal sealed class UpdateDialog : Window
 
         if (result.HasUpdate)
         {
-            _statusText.Text = $"发现新版本 {result.CurrentVersion} → {result.Latest.TagName}，更新不触碰本地打字数据";
+            string fromLabel = result.CurrentVersion == "v0.0.0" ? "旧版套件" : result.CurrentVersion;
+            _statusText.Text = $"发现新版本 {fromLabel} → {result.Latest.TagName}，更新不触碰本地打字数据";
             if (_onIgnoreVersion is not null)
             {
                 _ignoreBtn.Visibility = Visibility.Visible;
@@ -196,7 +219,18 @@ internal sealed class UpdateDialog : Window
 
         _busy = true;
         _updateBtn.IsEnabled = false;
-        Progress<string> progress = new(msg => _statusText.Text = msg);
+        _ignoreBtn.IsEnabled = false;
+        _progressTrack.Visibility = Visibility.Visible;
+        _progressFill.Width = 0;
+
+        Progress<UpdateProgress> progress = new(p =>
+        {
+            _statusText.Text = p.Message;
+            if (p.Percent is double pct && _progressTrack.ActualWidth > 2)
+            {
+                _progressFill.Width = Math.Clamp(pct / 100.0, 0, 1) * (_progressTrack.ActualWidth - 2);
+            }
+        });
         (bool ok, string message) = await UpdateService.DownloadAndApplyUpdateAsync(
             _latestRelease,
             progress,
@@ -207,6 +241,8 @@ internal sealed class UpdateDialog : Window
         {
             _busy = false;
             _updateBtn.IsEnabled = true;
+            _ignoreBtn.IsEnabled = true;
+            _progressTrack.Visibility = Visibility.Collapsed;
         }
     }
 

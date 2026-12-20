@@ -27,6 +27,10 @@ internal sealed record UpdateCheckResult(
     bool HasUpdate,
     string? ErrorMessage);
 
+internal sealed record UpdateProgress(
+    string Message,
+    double? Percent = null);
+
 /// <summary>
 /// 手动触发的 GitHub Releases 检查更新与一键自更新服务。
 /// 严格遵循离线隐私原则：除非用户主动点击「检查更新」，否则绝不发起任何网络请求；
@@ -61,26 +65,16 @@ internal static class UpdateService
     internal static string ActiveReleasesPageUrl => IsSuiteInstall ? SuiteReleasesPageUrl : RepoReleasesPageUrl;
 
     internal const string BuiltInChangelog =
-        "v0.2.4\r\n" +
-        "- 套件模式支持双端一键联动自更新：在 KeyTrace Suite 中点击「下载并更新」将自动同步升级桌面端、本地网页与启动脚本，全程保留全部本地打字数据。\r\n\r\n" +
-        "v0.2.3\r\n" +
-        "- 默认开启开机自动启动与每天自动检查更新（启动 1 分钟后检查一次，此后每 24 小时检查一次）。\r\n" +
-        "- 设置页内「立即检查更新」原地展示状态与富文本更新日志，无更新不弹窗；有更新弹窗新增「下载并更新」与「不再提示此版本」。\r\n" +
-        "- 主窗口新增「开始练习」按钮，悬浮条与任务栏右键菜单新增「打开练习页面」，支持自动拉起套件本地服务。\r\n" +
-        "- 优化任务栏状态条紧凑留白与对齐。\r\n\r\n" +
-        "v0.2.2\r\n" +
-        "- 新增「嵌入任务栏」极简单行状态模式，红/黄/绿点直连错键与录制状态，全屏自动隐身。\r\n" +
-        "- 升级为 4 板块设置页（常规与启动 / 状态显示 / 录制与隐私 / 版本与更新），新增开机自动启动、自定义排除应用、打开数据目录、重置显示位置与「立即重启」。\r\n" +
-        "- 更换为透明镂空翠绿渐变 K 图标，统一桌面端、网页端与官网视觉。\r\n" +
-        "- 更新日志弹窗支持 Markdown 富文本排版渲染，并移除冗余的旧版离线统计看板。\r\n\r\n" +
-        "v0.2.1\r\n" +
-        "- 启动即自动弹出主窗口，并默认开启桌面迷你悬浮条（开机自启仍保持静默）。\r\n" +
-        "- 新增独立暗色「设置」页面，统一收纳悬浮条开关、识别详情、隐私明文、文本采集与启动自动检查更新。\r\n" +
-        "- 重绘悬浮条右键菜单为纯暗色无白边模板，精简为快捷操作。\r\n\r\n" +
-        "v0.2.0\r\n" +
-        "- 发布单文件免解压 KeyTrace-win-x64.exe 与手动「检查更新」/ 一键自更新。\r\n\r\n" +
-        "v0.1.0\r\n" +
-        "- 100% 本地离线全局按键统计、中英文/双拼错词归因与迷你悬浮状态条。";
+        "v0.4.5\r\n" +
+        "- 新增两层快捷键与输入场景过滤：自动过滤 Ctrl/Alt/Win 组合快捷键与 F1–F24 功能键，并默认通过 UIA 焦点识别「仅在文本输入框内录制」（网页看视频按空格、按单键快捷键不再污染打字统计，可在设置页热切换）。\r\n" +
+        "- 桌面端与套件统一版本号，修复旧套件版本号混显问题。\r\n" +
+        "- 下载更新新增可视化翠绿进度条，实时显示已下载 MB 与百分比。\r\n" +
+        "- 套件静默自更新完成后只弹出 KeyTrace 主窗口，不再强行弹浏览器。\r\n" +
+        "- 网页端新增全拼/双拼与模糊音自动识别（永久忽略）、模糊音方块视觉合并、停滞检测算法优化，以及 Windows 侧边栏直链下载 .exe。\r\n\r\n" +
+        "v0.4.4\r\n" +
+        "- 套件模式支持双端一键联动自更新（桌面端 + 本地网页 + 启动脚本一次性同步升级，保留全部本地打字数据）。\r\n" +
+        "- 新增「嵌入任务栏」极简单行状态模式、4 板块设置页、开机自启与透明镂空翠绿 K 图标。\r\n" +
+        "- 更新日志支持 Markdown 富文本排版渲染，主窗口与右键菜单新增「打开练习页面」。";
 
     public static string GetCurrentVersion()
     {
@@ -100,12 +94,25 @@ internal static class UpdateService
                 }
                 catch
                 {
-                    // Fall back to desktop assembly version
+                    // Fall back to legacy marker below
                 }
             }
+
+            return "v0.0.0";
         }
 
         return GetDesktopVersion();
+    }
+
+    public static string GetDisplayVersionLabel()
+    {
+        if (IsSuiteInstall)
+        {
+            string ver = GetCurrentVersion();
+            return ver == "v0.0.0" ? "KeyTrace Suite 旧版" : $"KeyTrace Suite {ver}";
+        }
+
+        return $"KeyTrace {GetDesktopVersion()}";
     }
 
     public static string GetDesktopVersion()
@@ -322,13 +329,13 @@ internal static class UpdateService
 
     public static async Task<(bool Ok, string Message)> DownloadAndApplyUpdateAsync(
         ReleaseInfo release,
-        IProgress<string>? progress,
+        IProgress<UpdateProgress>? progress,
         Action requestExit,
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(release.ZipDownloadUrl) || string.IsNullOrWhiteSpace(release.ZipAssetName))
         {
-            return (false, "该版本未附带 Windows 压缩包，请打开发布页手动下载。");
+            return (false, "该版本未附带 Windows 安装包，请打开发布页手动下载。");
         }
 
         string? exePath = Environment.ProcessPath;
@@ -345,19 +352,53 @@ internal static class UpdateService
 
         try
         {
-            using HttpClient http = CreateHttpClient(timeoutSeconds: 120);
-            progress?.Report($"正在下载 {release.ZipAssetName}…");
-            byte[] zipBytes = await http.GetByteArrayAsync(release.ZipDownloadUrl, ct).ConfigureAwait(false);
-            await File.WriteAllBytesAsync(zipPath, zipBytes, ct).ConfigureAwait(false);
+            using HttpClient http = CreateHttpClient(timeoutSeconds: 300);
+            progress?.Report(new UpdateProgress($"正在连接下载 {release.ZipAssetName}…", 0));
+
+            using (HttpResponseMessage dlResp = await http.GetAsync(release.ZipDownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
+            {
+                dlResp.EnsureSuccessStatusCode();
+                long? totalBytes = dlResp.Content.Headers.ContentLength;
+                await using Stream netStream = await dlResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                await using FileStream fileStream = new(zipPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+
+                byte[] buffer = new byte[81920];
+                long received = 0;
+                long lastReportTick = 0;
+                int read;
+                while ((read = await netStream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false)) > 0)
+                {
+                    await fileStream.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                    received += read;
+                    long now = Environment.TickCount64;
+                    if (now - lastReportTick >= 100)
+                    {
+                        lastReportTick = now;
+                        if (totalBytes is > 0)
+                        {
+                            double pct = Math.Clamp(received * 100.0 / totalBytes.Value, 0, 100);
+                            progress?.Report(new UpdateProgress(
+                                $"正在下载 {received / 1048576.0:F1} / {totalBytes.Value / 1048576.0:F1} MB  {pct:F0}%",
+                                pct));
+                        }
+                        else
+                        {
+                            progress?.Report(new UpdateProgress($"正在下载 {received / 1048576.0:F1} MB…", null));
+                        }
+                    }
+                }
+            }
 
             if (!string.IsNullOrWhiteSpace(release.ChecksumsUrl))
             {
-                progress?.Report("正在校验 SHA256…");
+                progress?.Report(new UpdateProgress("正在校验 SHA256…", 100));
                 string sumsText = await http.GetStringAsync(release.ChecksumsUrl, ct).ConfigureAwait(false);
                 string? expected = ParseSha256ForAsset(sumsText, release.ZipAssetName);
                 if (!string.IsNullOrWhiteSpace(expected))
                 {
-                    string actual = Convert.ToHexString(SHA256.HashData(zipBytes)).ToLowerInvariant();
+                    await using FileStream verifyStream = File.OpenRead(zipPath);
+                    byte[] hashBytes = await SHA256.HashDataAsync(verifyStream, ct).ConfigureAwait(false);
+                    string actual = Convert.ToHexString(hashBytes).ToLowerInvariant();
                     if (!actual.Equals(expected, StringComparison.OrdinalIgnoreCase))
                     {
                         return (false, "SHA256 校验失败，已中止更新以保障安全。");
@@ -367,6 +408,7 @@ internal static class UpdateService
 
             if (release.IsSuiteInstaller)
             {
+                progress?.Report(new UpdateProgress("校验通过，正在启动静默升级…", 100));
                 string suiteRoot = TryGetSuiteRoot() ?? Path.GetDirectoryName(appDir) ?? appDir;
                 string suiteScriptPath = Path.Combine(stageRoot, "apply-suite-update.cmd");
                 int suitePid = Environment.ProcessId;
@@ -382,7 +424,7 @@ internal static class UpdateService
                     "timeout /t 1 /nobreak >nul\r\n" +
                     $"\"{zipPath}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR=\"{suiteRoot}\"\r\n" +
                     $"if exist \"{suiteRoot}\\Start-KeyTrace-Suite.bat\" (\r\n" +
-                    $"  start \"\" /min \"{suiteRoot}\\Start-KeyTrace-Suite.bat\"\r\n" +
+                    $"  start \"\" /min \"{suiteRoot}\\Start-KeyTrace-Suite.bat\" --no-browser\r\n" +
                     ") else (\r\n" +
                     $"  start \"\" \"{exePath}\" run\r\n" +
                     ")\r\n" +
@@ -401,7 +443,7 @@ internal static class UpdateService
                 return (true, "正在静默升级套件（桌面端与本地网页），完成后自动重启…");
             }
 
-            progress?.Report("正在解压并准备重启…");
+            progress?.Report(new UpdateProgress("正在解压并准备重启…", 100));
             ZipFile.ExtractToDirectory(zipPath, extractDir, overwriteFiles: true);
             string[] foundExes = Directory.GetFiles(extractDir, "keytrace.exe", SearchOption.AllDirectories);
             if (foundExes.Length == 0)

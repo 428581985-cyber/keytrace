@@ -27,6 +27,7 @@ internal sealed class UserConfig
     public double? MiniHudTop { get; set; }
     public bool HideLiveText { get; set; }
     public bool CaptureText { get; set; } = true;
+    public bool OnlyRecordTextInputs { get; set; } = true;
     public bool AutoCheckUpdates { get; set; } = true;
     public string? IgnoredUpdateVersion { get; set; }
     public bool AutoStartInitialized { get; set; }
@@ -94,6 +95,7 @@ internal sealed class UserConfig
         MiniHudTop = MiniHudTop,
         HideLiveText = HideLiveText,
         CaptureText = CaptureText,
+        OnlyRecordTextInputs = OnlyRecordTextInputs,
         AutoCheckUpdates = AutoCheckUpdates,
         IgnoredUpdateVersion = IgnoredUpdateVersion,
         AutoStartInitialized = AutoStartInitialized,

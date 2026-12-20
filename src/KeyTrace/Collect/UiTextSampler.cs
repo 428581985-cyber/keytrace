@@ -35,15 +35,26 @@ internal sealed class UiTextSampler : IDisposable
 
 
     private static readonly ConcurrentDictionary<int, string> NameCache = new();
+    private static readonly HashSet<string> AlwaysTypingExes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "windowsterminal.exe", "wt.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe",
+        "alacritty.exe", "wezterm-gui.exe", "mintty.exe",
+        "code.exe", "cursor.exe", "windsurf.exe", "antigravity.exe", "devenv.exe",
+        "idea64.exe", "pycharm64.exe", "webstorm64.exe", "rider64.exe", "goland64.exe", "clion64.exe",
+        "sublime_text.exe", "notepad.exe", "notepad++.exe", "winword.exe", "wps.exe",
+    };
 
     private static bool TraceEnabled;
     private static string TracePath = Path.Combine(Path.GetTempPath(), "keytrace-uia.log");
 
     private readonly Action<string, string, int, string> _onCommit;
     private readonly Func<bool> _isPaused;
+    private readonly Func<bool> _isTextCapturePaused;
     private readonly ExclusionList _exclusions;
     private readonly Thread _thread;
     private volatile bool _stop;
+    private volatile bool _isEditableFocus;
+    private volatile int _editableFocusPid = -1;
 
     private int _lastPid = -1;
     private int[]? _lastRuntimeId;
@@ -65,10 +76,12 @@ internal sealed class UiTextSampler : IDisposable
         Func<bool> isPaused,
         ExclusionList exclusions,
         bool traceText,
-        string? tracePath = null)
+        string? tracePath = null,
+        Func<bool>? isTextCapturePaused = null)
     {
         _onCommit = onCommit;
         _isPaused = isPaused;
+        _isTextCapturePaused = isTextCapturePaused ?? isPaused;
         _exclusions = exclusions;
         TraceEnabled = traceText;
 
@@ -82,6 +95,70 @@ internal sealed class UiTextSampler : IDisposable
             IsBackground = true,
             Name = "keytrace-uia",
         };
+    }
+
+    /// <summary>零阻塞读取最近一次 UIA 焦点采样结果，判断当前前台是否处于文本输入场景。</summary>
+    public bool IsEditableTextFocusedFor(int pid, string exe)
+    {
+        if (AlwaysTypingExes.Contains(exe))
+        {
+            return true;
+        }
+
+        if (_editableFocusPid == pid)
+        {
+            return _isEditableFocus;
+        }
+
+        return !IsBrowserExe(exe);
+    }
+
+    internal static bool IsBrowserExe(string exe) =>
+        exe.Equals("msedge.exe", StringComparison.OrdinalIgnoreCase) ||
+        exe.Equals("chrome.exe", StringComparison.OrdinalIgnoreCase) ||
+        exe.Equals("firefox.exe", StringComparison.OrdinalIgnoreCase) ||
+        exe.Equals("brave.exe", StringComparison.OrdinalIgnoreCase) ||
+        exe.Equals("arc.exe", StringComparison.OrdinalIgnoreCase) ||
+        exe.Equals("vivaldi.exe", StringComparison.OrdinalIgnoreCase) ||
+        exe.Equals("opera.exe", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsEditableFocusElement(AutomationElement focused, string exe)
+    {
+        if (AlwaysTypingExes.Contains(exe))
+        {
+            return true;
+        }
+
+        try
+        {
+            if (focused.Current.IsPassword)
+            {
+                return false;
+            }
+
+            ControlType ct = focused.Current.ControlType;
+            if (ct == ControlType.Edit || ct == ControlType.ComboBox)
+            {
+                return true;
+            }
+
+            if (ct == ControlType.Document)
+            {
+                if (focused.TryGetCurrentPattern(ValuePattern.Pattern, out object? vpObj) &&
+                    vpObj is ValuePattern vp)
+                {
+                    return !vp.Current.IsReadOnly;
+                }
+
+                return !IsBrowserExe(exe);
+            }
+
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public void Start()
@@ -126,6 +203,8 @@ internal sealed class UiTextSampler : IDisposable
         AutomationElement? focused = AutomationElement.FocusedElement;
         if (focused is null)
         {
+            _isEditableFocus = false;
+            _editableFocusPid = -1;
             Reset();
             return;
         }
@@ -134,6 +213,18 @@ internal sealed class UiTextSampler : IDisposable
         string exe = NameOf(pid);
 
         if (_exclusions.IsExcluded(exe))
+        {
+            _isEditableFocus = false;
+            _editableFocusPid = pid;
+            Reset();
+            return;
+        }
+
+        bool editable = IsEditableFocusElement(focused, exe);
+        _isEditableFocus = editable;
+        _editableFocusPid = pid;
+
+        if (!editable || _isTextCapturePaused())
         {
             Reset();
             return;

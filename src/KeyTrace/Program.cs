@@ -211,7 +211,8 @@ internal static class Program
             showSignal: show,
             imeOverride: config.ImeOverride,
             baseDirectory: baseDir,
-            enableGlobalHotkey: config.EnableGlobalHotkey);
+            enableGlobalHotkey: config.EnableGlobalHotkey,
+            onlyRecordTextInputs: config.OnlyRecordTextInputs);
 
         return DesktopAppHost.RunDaemon(
             collector,

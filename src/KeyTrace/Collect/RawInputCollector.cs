@@ -46,6 +46,7 @@ internal sealed class RawInputCollector : IDisposable
     private readonly ExclusionList _exclusions;
     private readonly UiTextSampler _sampler;
     private volatile bool _captureText;
+    private volatile bool _onlyRecordTextInputs;
     private readonly bool _enableGlobalHotkey;
     private volatile string? _imeOverride;
     private bool _samplerStarted;
@@ -86,7 +87,8 @@ internal sealed class RawInputCollector : IDisposable
         EventWaitHandle? showSignal = null,
         string? imeOverride = null,
         string? baseDirectory = null,
-        bool enableGlobalHotkey = true)
+        bool enableGlobalHotkey = true,
+        bool onlyRecordTextInputs = true)
     {
         _writer = writer;
         _baseDirectory = baseDirectory ?? UserConfig.BaseDirectoryFromEvents(writer.OutputDirectory);
@@ -95,12 +97,17 @@ internal sealed class RawInputCollector : IDisposable
         _showSignal = showSignal;
         _exclusions = exclusions ?? new ExclusionList();
         _captureText = captureText;
+        _onlyRecordTextInputs = onlyRecordTextInputs;
         _enableGlobalHotkey = enableGlobalHotkey;
         _imeOverride = NormalizeImeOverride(imeOverride);
         _wndProc = OnWndProc;
         _sampler = new UiTextSampler(
-            OnCommitText, () => IsPaused || !_captureText, _exclusions, traceText,
-            traceText ? Path.Combine(writer.OutputDirectory, "uia-debug.log") : null);
+            OnCommitText,
+            () => IsPaused,
+            _exclusions,
+            traceText,
+            traceText ? Path.Combine(writer.OutputDirectory, "uia-debug.log") : null,
+            isTextCapturePaused: () => IsPaused || !_captureText);
     }
 
     /// <summary>暂停时切换回调，参数为"是否已暂停"。</summary>
@@ -123,6 +130,12 @@ internal sealed class RawInputCollector : IDisposable
 
     public bool CaptureText => _captureText;
 
+    public bool OnlyRecordTextInputs
+    {
+        get => _onlyRecordTextInputs;
+        set => _onlyRecordTextInputs = value;
+    }
+
     public string EffectiveIme => _imeOverride ?? ImeConfig.Describe();
 
     /// <summary>热键被别的程序占用时为 false，此时只能靠托盘菜单暂停。</summary>
@@ -143,7 +156,7 @@ internal sealed class RawInputCollector : IDisposable
 
         WriteSessionMeta();
 
-        if (_captureText && !_samplerStarted)
+        if ((_captureText || _onlyRecordTextInputs) && !_samplerStarted)
         {
             _samplerStarted = true;
             _sampler.Start();
@@ -511,6 +524,18 @@ internal sealed class RawInputCollector : IDisposable
             }
         }
 
+        // 第一层：彻底过滤所有 Ctrl/Alt/Win 组合快捷键、纯修饰键及功能键/媒体键
+        if (!ShouldRecordKeyEvent(kb.VKey, mods))
+        {
+            return;
+        }
+
+        // 第二层：仅在文本输入场景（Edit / 可编辑文档 / 编辑器与终端）录制，过滤网页单键快捷键与游戏按键
+        if (_onlyRecordTextInputs && !_sampler.IsEditableTextFocusedFor((int)pid, exe))
+        {
+            return;
+        }
+
         string sid = ObserveSession(
             exe,
             mono,
@@ -534,6 +559,27 @@ internal sealed class RawInputCollector : IDisposable
         _writer.Write(ev.ToJsonLine(), today);
         EventCount++;
         EventRecorded?.Invoke(ev);
+    }
+
+    /// <summary>第一层过滤：丢弃 Ctrl/Alt/Win 组合快捷键、纯修饰键、F1–F24 与多媒体键，保留正常打字与 Shift 符号。</summary>
+    internal static bool ShouldRecordKeyEvent(int vk, int mods)
+    {
+        if ((mods & 0b1110) != 0)
+        {
+            return false;
+        }
+
+        if (KeyCatalog.IsModifier(vk))
+        {
+            return false;
+        }
+
+        if ((vk >= 0x70 && vk <= 0x87) || (vk >= 0xA6 && vk <= 0xB7))
+        {
+            return false;
+        }
+
+        return true;
     }
 
     internal static bool ShouldCountTypingKey(int vk, int mods, bool isUp, bool isRepeat)

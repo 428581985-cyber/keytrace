@@ -32,6 +32,7 @@ internal sealed class SettingsDialog : Window
     private readonly CheckBox _hudExpandedCheck;
     private readonly CheckBox _hideLiveTextCheck;
 
+    private readonly CheckBox _onlyTextInputsCheck;
     private readonly CheckBox _captureTextCheck;
     private readonly TextBox _exclusionInput;
     private readonly WrapPanel _exclusionChips;
@@ -60,6 +61,7 @@ internal sealed class SettingsDialog : Window
         Action onResetHudPosition,
         Action<bool> onStartSilentOnBootChanged,
         Action<bool> onEnableGlobalHotkeyChanged,
+        Action<bool> onOnlyRecordTextInputsChanged,
         Action<bool> onCaptureTextChanged,
         Action<IReadOnlyList<string>> onExclusionsChanged,
         Action<bool> onAutoCheckUpdatesChanged,
@@ -214,6 +216,14 @@ internal sealed class SettingsDialog : Window
             new Thickness(16, 14, 16, 14)));
 
         // ---------- Tab 2: 录制与隐私 ----------
+        _onlyTextInputsCheck = new CheckBox
+        {
+            Content = "仅在文本输入框内录制",
+            IsChecked = config.OnlyRecordTextInputs,
+            Margin = new Thickness(0, 0, 0, 10),
+        };
+        WireCheck(_onlyTextInputsCheck, onOnlyRecordTextInputsChanged);
+
         _captureTextCheck = new CheckBox
         {
             Content = "采集文本上下文用于错键归因",
@@ -284,7 +294,9 @@ internal sealed class SettingsDialog : Window
 
         StackPanel privacyPanel = new();
         privacyPanel.Children.Add(SectionTitle("录制与隐私"));
-        Border captureCard = DarkTheme.CreateCard(_captureTextCheck, new Thickness(16, 12, 16, 12));
+        Border captureCard = DarkTheme.CreateCard(
+            BuildStack(_onlyTextInputsCheck, _captureTextCheck),
+            new Thickness(16, 12, 16, 12));
         captureCard.Margin = new Thickness(0, 0, 0, 10);
         privacyPanel.Children.Add(captureCard);
 
@@ -307,7 +319,7 @@ internal sealed class SettingsDialog : Window
 
         TextBlock updateStatusText = new()
         {
-            Text = $"当前版本  {UpdateService.GetCurrentVersion()}",
+            Text = UpdateService.GetDisplayVersionLabel(),
             FontFamily = DarkTheme.UiFont,
             FontSize = 12,
             Foreground = DarkTheme.DimBrush,
@@ -438,7 +450,7 @@ internal sealed class SettingsDialog : Window
         // ---------- Shared Footer ----------
         _footerInfoText = new TextBlock
         {
-            Text = $"KeyTrace {UpdateService.GetCurrentVersion()}",
+            Text = UpdateService.GetDisplayVersionLabel(),
             FontFamily = DarkTheme.MonoFont,
             FontSize = 11.5,
             Foreground = DarkTheme.DimBrush,
@@ -493,6 +505,7 @@ internal sealed class SettingsDialog : Window
             _hudExpandedCheck.IsChecked = config.MiniHudExpanded;
             _hideLiveTextCheck.IsChecked = config.HideLiveText;
             _autoUpdateCheck.IsChecked = config.AutoCheckUpdates;
+            _onlyTextInputsCheck.IsChecked = config.OnlyRecordTextInputs;
             _captureTextCheck.IsChecked = config.CaptureText;
             UpdateSubToggleStates();
             UpdateModeVisuals();
@@ -576,7 +589,7 @@ internal sealed class SettingsDialog : Window
         }
         else
         {
-            _footerInfoText.Text = $"KeyTrace {UpdateService.GetCurrentVersion()}";
+            _footerInfoText.Text = UpdateService.GetDisplayVersionLabel();
             _footerInfoText.Foreground = DarkTheme.DimBrush;
             _footerInfoText.FontFamily = DarkTheme.MonoFont;
         }

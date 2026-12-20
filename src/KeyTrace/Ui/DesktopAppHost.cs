@@ -241,6 +241,12 @@ internal static class DesktopAppHost
                     config.EnableGlobalHotkey = enabled;
                     SaveConfigSafe(config, baseDir);
                 },
+                onOnlyRecordTextInputsChanged: enabled =>
+                {
+                    config.OnlyRecordTextInputs = enabled;
+                    SaveConfigSafe(config, baseDir);
+                    collector.OnlyRecordTextInputs = enabled;
+                },
                 onCaptureTextChanged: enabled =>
                 {
                     config.CaptureText = enabled;
