@@ -130,6 +130,10 @@ jobs:
           tag_name: ${{ steps.meta.outputs.version }}
           generate_release_notes: true
           body: |
+            ## 更新日志
+
+            - 详见下方自动生成的提交与变更说明。
+
             ## 下载 / Downloads
 
             - **推荐直接运行（单文件免解压）**：`KeyTrace-${{ steps.meta.outputs.version }}-win-x64.exe` — 下载后双击直接运行（首次运行若触发 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」即可）。

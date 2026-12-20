@@ -46,6 +46,7 @@ internal sealed class RawInputCollector : IDisposable
     private readonly ExclusionList _exclusions;
     private readonly UiTextSampler _sampler;
     private volatile bool _captureText;
+    private readonly bool _enableGlobalHotkey;
     private volatile string? _imeOverride;
     private bool _samplerStarted;
     private readonly EventWaitHandle? _stopSignal;
@@ -84,7 +85,8 @@ internal sealed class RawInputCollector : IDisposable
         bool traceText = false,
         EventWaitHandle? showSignal = null,
         string? imeOverride = null,
-        string? baseDirectory = null)
+        string? baseDirectory = null,
+        bool enableGlobalHotkey = true)
     {
         _writer = writer;
         _baseDirectory = baseDirectory ?? UserConfig.BaseDirectoryFromEvents(writer.OutputDirectory);
@@ -93,6 +95,7 @@ internal sealed class RawInputCollector : IDisposable
         _showSignal = showSignal;
         _exclusions = exclusions ?? new ExclusionList();
         _captureText = captureText;
+        _enableGlobalHotkey = enableGlobalHotkey;
         _imeOverride = NormalizeImeOverride(imeOverride);
         _wndProc = OnWndProc;
         _sampler = new UiTextSampler(
@@ -135,7 +138,7 @@ internal sealed class RawInputCollector : IDisposable
         NativeMethods.SetTimer(_hwnd, new UIntPtr(TickTimerId), TickIntervalMs, IntPtr.Zero);
         NativeMethods.SetTimer(_hwnd, new UIntPtr(ShowCheckTimerId), ShowCheckIntervalMs, IntPtr.Zero);
 
-        _hotkeyRegistered = GlobalHotkey.Register(_hwnd);
+        _hotkeyRegistered = _enableGlobalHotkey && GlobalHotkey.Register(_hwnd);
         _running = true;
 
         WriteSessionMeta();

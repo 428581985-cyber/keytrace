@@ -37,6 +37,11 @@ internal static class UpdateService
     private const string LatestReleaseApiUrl = "https://api.github.com/repos/428581985-cyber/keytrace/releases/latest";
 
     internal const string BuiltInChangelog =
+        "v0.2.2\r\n" +
+        "- 新增「嵌入任务栏」极简单行状态模式，红/黄/绿点直连错键与录制状态，全屏自动隐身。\r\n" +
+        "- 升级为 4 板块设置页（常规与启动 / 状态显示 / 录制与隐私 / 版本与更新），新增开机自动启动、自定义排除应用、打开数据目录、重置显示位置与「立即重启」。\r\n" +
+        "- 更换为透明镂空翠绿渐变 K 图标，统一桌面端、网页端与官网视觉。\r\n" +
+        "- 更新日志弹窗支持 Markdown 富文本排版渲染，并移除冗余的旧版离线统计看板。\r\n\r\n" +
         "v0.2.1\r\n" +
         "- 启动即自动弹出主窗口，并默认开启桌面迷你悬浮条（开机自启仍保持静默）。\r\n" +
         "- 新增独立暗色「设置」页面，统一收纳悬浮条开关、识别详情、隐私明文、文本采集与启动自动检查更新。\r\n" +

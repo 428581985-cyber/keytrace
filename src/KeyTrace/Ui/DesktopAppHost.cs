@@ -28,73 +28,127 @@ internal static class DesktopAppHost
         LiveTelemetry telemetry = new();
         collector.EventRecorded += telemetry.Observe;
 
+        bool initialCaptureText = config.CaptureText;
+        bool initialEnableHotkey = config.EnableGlobalHotkey;
         bool showWebPractice = ShouldShowWebPractice(config);
-        TrayApplication tray = new(config.ShowMiniHud, showWebPractice);
+        TrayApplication tray = new(config.HudMode != "hidden", showWebPractice);
         MainWindow? mainWindow = null;
         MiniHudWindow? miniHud = null;
+        TaskbarHudWindow? taskbarHud = null;
         SettingsDialog? settingsDialog = null;
         bool exiting = false;
-        int dashboardBusy = 0;
 
         DispatcherTimer hudTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
         long lastTrayTick = 0;
 
-        void OpenDashboardAsync()
-        {
-            if (exiting || Interlocked.Exchange(ref dashboardBusy, 1) != 0)
-            {
-                return;
-            }
-
-            _ = Task.Run(() =>
-            {
-                try
-                {
-                    OpenStandaloneDashboard(
-                        collector.DataDirectory,
-                        baseDir,
-                        writer.Flush,
-                        path => OpenUrl(path, tray.Notify),
-                        tray.Notify);
-                }
-                finally
-                {
-                    Interlocked.Exchange(ref dashboardBusy, 0);
-                }
-            });
-        }
-
         void SyncMiniHudVisual()
         {
+            LiveTelemetrySnapshot snap = telemetry.Snapshot();
             if (miniHud is not null && miniHud.IsVisible)
             {
-                miniHud.UpdateState(telemetry.Snapshot(), collector.IsPaused, config.CaptureText);
+                miniHud.UpdateState(snap, collector.IsPaused, config.CaptureText);
+            }
+
+            if (taskbarHud is not null && taskbarHud.IsVisible)
+            {
+                taskbarHud.UpdateState(snap, collector.IsPaused);
             }
         }
 
-        void SetMiniHudVisible(bool visible)
+        void SetHudMode(string mode)
         {
-            config.ShowMiniHud = visible;
+            string normalized = mode is "floating" or "taskbar" or "hidden" ? mode : "floating";
+            config.HudMode = normalized;
+            config.ShowMiniHud = normalized != "hidden";
             SaveConfigSafe(config, baseDir);
-            tray.SetMiniHudVisible(visible);
+            tray.SetMiniHudVisible(normalized != "hidden");
 
-            if (visible)
+            if (normalized == "floating")
             {
+                if (taskbarHud is not null)
+                {
+                    taskbarHud.Close();
+                    taskbarHud = null;
+                }
+
                 if (miniHud is null)
                 {
-                    miniHud = CreateMiniHud(config, baseDir, canTogglePause: true, OpenMainWindow, OpenSettingsDialog, collector.TogglePause, () => SetMiniHudVisible(false));
+                    miniHud = CreateMiniHud(config, baseDir, canTogglePause: true, OpenMainWindow, OpenSettingsDialog, collector.TogglePause, () => SetHudMode("hidden"));
                 }
 
                 miniHud.UpdateState(telemetry.Snapshot(), collector.IsPaused, config.CaptureText);
                 miniHud.Show();
             }
-            else if (miniHud is not null)
+            else if (normalized == "taskbar")
             {
-                miniHud.Close();
-                miniHud = null;
+                if (miniHud is not null)
+                {
+                    miniHud.Close();
+                    miniHud = null;
+                }
+
+                if (taskbarHud is null)
+                {
+                    taskbarHud = CreateTaskbarHud(
+                        config,
+                        baseDir,
+                        canTogglePause: true,
+                        OpenMainWindow,
+                        () => SetHudMode("floating"),
+                        OpenSettingsDialog,
+                        collector.TogglePause,
+                        () => SetHudMode("hidden"));
+                }
+
+                taskbarHud.UpdateState(telemetry.Snapshot(), collector.IsPaused);
+                taskbarHud.Show();
+            }
+            else
+            {
+                if (miniHud is not null)
+                {
+                    miniHud.Close();
+                    miniHud = null;
+                }
+
+                if (taskbarHud is not null)
+                {
+                    taskbarHud.Close();
+                    taskbarHud = null;
+                }
             }
 
             settingsDialog?.SyncFromConfig(config);
+        }
+
+        void RestartApp()
+        {
+            if (exiting)
+            {
+                return;
+            }
+
+            string? exePath = Environment.ProcessPath;
+            if (!string.IsNullOrWhiteSpace(exePath))
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "cmd.exe",
+                        Arguments = $"/c timeout /t 1 /nobreak >nul & start \"\" \"{exePath}\" run",
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                    });
+                }
+                catch
+                {
+                    // 忽略启动失败，仍正常关闭当前实例
+                }
+            }
+
+            collector.RequestStop();
+            Shutdown();
         }
 
         void OpenSettingsDialog()
@@ -118,7 +172,10 @@ internal static class DesktopAppHost
 
             settingsDialog = new SettingsDialog(
                 config,
-                onShowMiniHudChanged: visible => SetMiniHudVisible(visible),
+                dataDirectory: baseDir,
+                initialCaptureText: initialCaptureText,
+                initialEnableHotkey: initialEnableHotkey,
+                onHudModeChanged: SetHudMode,
                 onMiniHudExpandedChanged: expanded =>
                 {
                     config.MiniHudExpanded = expanded;
@@ -133,9 +190,33 @@ internal static class DesktopAppHost
                     miniHud?.SetHideLiveText(hide);
                     SyncMiniHudVisual();
                 },
-                onAutoCheckUpdatesChanged: enabled =>
+                onResetHudPosition: () =>
                 {
-                    config.AutoCheckUpdates = enabled;
+                    config.MiniHudLeft = null;
+                    config.MiniHudTop = null;
+                    config.TaskbarHudOffsetX = 0;
+                    SaveConfigSafe(config, baseDir);
+                    if (config.HudMode == "floating" && miniHud is not null)
+                    {
+                        miniHud.Close();
+                        miniHud = null;
+                        SetHudMode("floating");
+                    }
+                    else if (config.HudMode == "taskbar" && taskbarHud is not null)
+                    {
+                        taskbarHud.Close();
+                        taskbarHud = null;
+                        SetHudMode("taskbar");
+                    }
+                },
+                onStartSilentOnBootChanged: silent =>
+                {
+                    config.StartSilentOnBoot = silent;
+                    SaveConfigSafe(config, baseDir);
+                },
+                onEnableGlobalHotkeyChanged: enabled =>
+                {
+                    config.EnableGlobalHotkey = enabled;
                     SaveConfigSafe(config, baseDir);
                 },
                 onCaptureTextChanged: enabled =>
@@ -144,7 +225,19 @@ internal static class DesktopAppHost
                     SaveConfigSafe(config, baseDir);
                     SyncMiniHudVisual();
                 },
-                onCheckUpdateNow: OpenUpdateDialog);
+                onExclusionsChanged: list =>
+                {
+                    config.ExtraExclusions = [.. list];
+                    SaveConfigSafe(config, baseDir);
+                    collector.Exclusions.SetExtra(config.ExtraExclusions);
+                },
+                onAutoCheckUpdatesChanged: enabled =>
+                {
+                    config.AutoCheckUpdates = enabled;
+                    SaveConfigSafe(config, baseDir);
+                },
+                onCheckUpdateNow: OpenUpdateDialog,
+                onRestartNow: RestartApp);
             settingsDialog.Closed += (_, _) => settingsDialog = null;
             settingsDialog.Show();
             settingsDialog.Activate();
@@ -166,7 +259,6 @@ internal static class DesktopAppHost
                     isPausedInitial: collector.IsPaused);
 
                 mainWindow.TogglePauseRequested += collector.TogglePause;
-                mainWindow.OpenDashboardRequested += OpenDashboardAsync;
                 mainWindow.OpenSettingsRequested += OpenSettingsDialog;
             }
 
@@ -205,6 +297,12 @@ internal static class DesktopAppHost
                 miniHud = null;
             }
 
+            if (taskbarHud is not null)
+            {
+                taskbarHud.Close();
+                taskbarHud = null;
+            }
+
             if (settingsDialog is not null)
             {
                 settingsDialog.Close();
@@ -235,10 +333,9 @@ internal static class DesktopAppHost
         };
 
         tray.OpenWindowRequested += OpenMainWindow;
-        tray.OpenDashboardRequested += OpenDashboardAsync;
         tray.OpenSettingsRequested += OpenSettingsDialog;
         tray.CheckUpdateRequested += OpenUpdateDialog;
-        tray.ToggleMiniHudRequested += () => SetMiniHudVisible(!config.ShowMiniHud);
+        tray.ToggleMiniHudRequested += () => SetHudMode(config.HudMode == "hidden" ? "floating" : "hidden");
         tray.TogglePauseRequested += collector.TogglePause;
         if (showWebPractice)
         {
@@ -282,9 +379,9 @@ internal static class DesktopAppHost
             tray.Notify($"热键 {Control.GlobalHotkey.Description} 被其他程序占用，请用托盘菜单暂停。");
         }
 
-        if (config.ShowMiniHud)
+        if (config.HudMode != "hidden")
         {
-            SetMiniHudVisible(true);
+            SetHudMode(config.HudMode);
         }
 
         if (showOnStart)
@@ -343,32 +440,6 @@ internal static class DesktopAppHost
             isPausedInitial: false)
         {
             AllowClose = true,
-        };
-
-        int dashboardBusy = 0;
-        mainWindow.OpenDashboardRequested += () =>
-        {
-            if (Interlocked.Exchange(ref dashboardBusy, 1) != 0)
-            {
-                return;
-            }
-
-            _ = Task.Run(() =>
-            {
-                try
-                {
-                    OpenStandaloneDashboard(
-                        eventsDir,
-                        baseDir,
-                        flushEvents: null,
-                        path => OpenUrl(path, notify: null),
-                        notify: null);
-                }
-                finally
-                {
-                    Interlocked.Exchange(ref dashboardBusy, 0);
-                }
-            });
         };
 
         DispatcherTimer hudTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
@@ -463,6 +534,38 @@ internal static class DesktopAppHost
         return hud;
     }
 
+    private static TaskbarHudWindow CreateTaskbarHud(
+        UserConfig config,
+        string baseDir,
+        bool canTogglePause,
+        Action openMain,
+        Action switchToFloating,
+        Action? openSettings,
+        Action? togglePause,
+        Action hideHud)
+    {
+        TaskbarHudWindow hud = new(config.TaskbarHudOffsetX, canTogglePause);
+        hud.OpenMainWindowRequested += openMain;
+        hud.SwitchToFloatingRequested += switchToFloating;
+        if (openSettings is not null)
+        {
+            hud.OpenSettingsRequested += openSettings;
+        }
+
+        if (togglePause is not null)
+        {
+            hud.TogglePauseRequested += togglePause;
+        }
+
+        hud.HideRequested += hideHud;
+        hud.OffsetChanged += offsetX =>
+        {
+            config.TaskbarHudOffsetX = offsetX;
+            SaveConfigSafe(config, baseDir);
+        };
+        return hud;
+    }
+
     private static void SaveConfigSafe(UserConfig config, string baseDir)
     {
         try
@@ -476,40 +579,6 @@ internal static class DesktopAppHost
     }
 
     internal static bool ShouldShowWebPractice(UserConfig config) => config.HasWebPracticeUrl;
-
-    internal static DashboardGenerationResult OpenStandaloneDashboard(
-        string eventsDir,
-        string baseDir,
-        Action? flushEvents,
-        Action<string> openPath,
-        Action<string>? notify,
-        int days = Dashboard.DefaultLookbackDays,
-        DateOnly? todayOverride = null)
-    {
-        try
-        {
-            flushEvents?.Invoke();
-        }
-        catch (Exception)
-        {
-            // 落盘刷新异常不应阻断已写入日志的看板生成
-        }
-
-        DashboardGenerationResult result = Dashboard.GenerateFromEvents(eventsDir, baseDir, days, todayOverride);
-        if (!result.Success || string.IsNullOrEmpty(result.ReportPath))
-        {
-            notify?.Invoke($"生成统计看板失败：{result.ErrorMessage ?? "未知错误"}");
-            return result;
-        }
-
-        if (result.EventCount == 0)
-        {
-            notify?.Invoke("暂无打字记录，已打开空统计看板。正常打字一段时间后再查看即可看到完整统计。");
-        }
-
-        openPath(result.ReportPath);
-        return result;
-    }
 
     private static void OpenUrl(string url, Action<string>? notify)
     {

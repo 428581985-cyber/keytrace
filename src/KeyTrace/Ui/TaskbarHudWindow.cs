@@ -1,0 +1,455 @@
+using System;
+using System.Globalization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using KeyTrace.Interop;
+
+namespace KeyTrace.Ui;
+
+/// <summary>
+/// 嵌入任务栏极简单行状态条：无边框贴合 Windows 任务栏托盘左侧空白处，
+/// 平时展示实时速度与今日击键数，手滑错键时轻提示；不抢焦点，全屏应用时自动隐身，支持沿任务栏水平拖动微调。
+/// </summary>
+internal sealed class TaskbarHudWindow : Window
+{
+    private const double BarHeight = 30;
+
+    private static readonly SolidColorBrush IdleBgBrush = CreateFrozenBrush(0x01, 0x00, 0x00, 0x00);
+    private static readonly SolidColorBrush HoverBgBrush = CreateFrozenBrush(0xCC, 0x1E, 0x22, 0x28);
+    private static readonly SolidColorBrush AlertBgBrush = CreateFrozenBrush(0xD8, 0x24, 0x1C, 0x1E);
+
+    private readonly Border _shell;
+    private readonly Ellipse _statusDot;
+    private readonly TextBlock _primaryText;
+    private readonly TextBlock _sepText;
+    private readonly TextBlock _secondaryText;
+    private readonly MenuItem _pauseMenuItem;
+
+    private double _offsetX;
+    private bool _dragging;
+    private bool _dragMoved;
+    private Point _dragStartScreen;
+    private double _dragStartOffsetX;
+    private bool _isHover;
+    private bool _isAlert;
+    private long _lastPositionTick;
+
+    public TaskbarHudWindow(double savedOffsetX, bool canTogglePause)
+    {
+        _offsetX = savedOffsetX;
+
+        SizeToContent = SizeToContent.Width;
+        Height = BarHeight;
+        MinWidth = 116;
+        MaxWidth = 260;
+        WindowStyle = WindowStyle.None;
+        AllowsTransparency = true;
+        Background = Brushes.Transparent;
+        Topmost = true;
+        ShowInTaskbar = false;
+        ShowActivated = false;
+        ResizeMode = ResizeMode.NoResize;
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        FontFamily = DarkTheme.UiFont;
+
+        _statusDot = new Ellipse
+        {
+            Width = 7,
+            Height = 7,
+            Fill = DarkTheme.GreenBrush,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 7, 0),
+        };
+
+        _primaryText = new TextBlock
+        {
+            Text = "今日 0 键",
+            FontFamily = DarkTheme.UiFont,
+            FontSize = 12,
+            FontWeight = FontWeights.Medium,
+            Foreground = DarkTheme.TextBrush,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        _sepText = new TextBlock
+        {
+            Text = " · ",
+            FontSize = 11.5,
+            Foreground = DarkTheme.FaintBrush,
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+        };
+
+        _secondaryText = new TextBlock
+        {
+            Text = "",
+            FontFamily = DarkTheme.UiFont,
+            FontSize = 11.5,
+            Foreground = DarkTheme.DimBrush,
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+        };
+
+        StackPanel row = new()
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        row.Children.Add(_statusDot);
+        row.Children.Add(_primaryText);
+        row.Children.Add(_sepText);
+        row.Children.Add(_secondaryText);
+
+        _shell = new Border
+        {
+            Background = IdleBgBrush,
+            BorderBrush = Brushes.Transparent,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(10, 0, 10, 0),
+            Cursor = Cursors.Hand,
+            Child = row,
+        };
+
+        Content = _shell;
+
+        _pauseMenuItem = DarkTheme.CreateDarkMenuItem(
+            "暂停录制",
+            () => TogglePauseRequested?.Invoke(),
+            isEnabled: canTogglePause);
+
+        ContextMenu menu = DarkTheme.CreateDarkContextMenu();
+        menu.Items.Add(DarkTheme.CreateDarkMenuItem("打开主窗口", () => OpenMainWindowRequested?.Invoke()));
+        menu.Items.Add(DarkTheme.CreateDarkMenuItem("切换为桌面悬浮条", () => SwitchToFloatingRequested?.Invoke()));
+        menu.Items.Add(DarkTheme.CreateDarkMenuItem("设置...", () => OpenSettingsRequested?.Invoke()));
+        menu.Items.Add(_pauseMenuItem);
+        menu.Items.Add(DarkTheme.CreateDarkMenuSeparator());
+        menu.Items.Add(DarkTheme.CreateDarkMenuItem("仅托盘静默", () => HideRequested?.Invoke()));
+        ContextMenu = menu;
+
+        MouseEnter += (_, _) =>
+        {
+            _isHover = true;
+            UpdateShellVisual();
+        };
+        MouseLeave += (_, _) =>
+        {
+            _isHover = false;
+            UpdateShellVisual();
+        };
+        MouseLeftButtonDown += OnMouseDown;
+        MouseMove += OnMouseMove;
+        MouseLeftButtonUp += OnMouseUp;
+        SizeChanged += (_, _) => SyncTaskbarPosition(force: true);
+    }
+
+    public event Action? OpenMainWindowRequested;
+    public event Action? SwitchToFloatingRequested;
+    public event Action? OpenSettingsRequested;
+    public event Action? TogglePauseRequested;
+    public event Action? HideRequested;
+    public event Action<double>? OffsetChanged;
+
+    public void UpdateState(LiveTelemetrySnapshot live, bool paused)
+    {
+        _statusDot.Fill = paused ? DarkTheme.FaintBrush : DarkTheme.GreenBrush;
+        _pauseMenuItem.Header = paused ? "继续录制" : "暂停录制";
+        string countLabel = string.Create(CultureInfo.InvariantCulture, $"{live.TodayKeystrokes:N0} 键");
+
+        LiveHudInsight? insight = live.HudInsight;
+        _isAlert = false;
+
+        if (paused)
+        {
+            _statusDot.Fill = DarkTheme.FaintBrush;
+            _primaryText.Text = "已暂停";
+            _primaryText.Foreground = DarkTheme.DimBrush;
+            _sepText.Visibility = Visibility.Visible;
+            _secondaryText.Text = countLabel;
+            _secondaryText.Visibility = Visibility.Visible;
+        }
+        else if (insight is { Kind: HudVerdictKind.KeyTypo })
+        {
+            _isAlert = true;
+            _statusDot.Fill = DarkTheme.RedBrush;
+            _primaryText.Text = FormatCompactTypo(insight, live.LastCorrectionCompact);
+            _primaryText.Foreground = DarkTheme.RedBrush;
+            if (live.LiveWpm > 0)
+            {
+                _sepText.Visibility = Visibility.Visible;
+                _secondaryText.Text = string.Create(CultureInfo.InvariantCulture, $"{live.LiveWpm} wpm");
+                _secondaryText.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _sepText.Visibility = Visibility.Collapsed;
+                _secondaryText.Visibility = Visibility.Collapsed;
+            }
+        }
+        else if (insight is { Kind: HudVerdictKind.SelectionError })
+        {
+            _isAlert = true;
+            _statusDot.Fill = DarkTheme.AmberBrush;
+            _primaryText.Text = "选字错";
+            _primaryText.Foreground = DarkTheme.AmberBrush;
+            if (live.LiveWpm > 0)
+            {
+                _sepText.Visibility = Visibility.Visible;
+                _secondaryText.Text = string.Create(CultureInfo.InvariantCulture, $"{live.LiveWpm} wpm");
+                _secondaryText.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _sepText.Visibility = Visibility.Collapsed;
+                _secondaryText.Visibility = Visibility.Collapsed;
+            }
+        }
+        else if (live.LiveWpm > 0)
+        {
+            _statusDot.Fill = DarkTheme.GreenBrush;
+            _primaryText.Text = string.Create(CultureInfo.InvariantCulture, $"{live.LiveWpm} wpm");
+            _primaryText.Foreground = DarkTheme.GreenBrush;
+            _sepText.Visibility = Visibility.Visible;
+            _secondaryText.Text = countLabel;
+            _secondaryText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            _statusDot.Fill = DarkTheme.GreenBrush;
+            _primaryText.Text = $"今日 {countLabel}";
+            _primaryText.Foreground = DarkTheme.TextBrush;
+            _sepText.Visibility = Visibility.Collapsed;
+            _secondaryText.Visibility = Visibility.Collapsed;
+        }
+
+        UpdateShellVisual();
+        SyncTaskbarPosition(force: false);
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+        {
+            long ex = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+            ex |= NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TOOLWINDOW;
+            NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(ex));
+        }
+
+        SyncTaskbarPosition(force: true);
+    }
+
+    private void UpdateShellVisual()
+    {
+        if (_isAlert)
+        {
+            _shell.Background = AlertBgBrush;
+            _shell.BorderBrush = DarkTheme.BorderStrongBrush;
+        }
+        else if (_isHover || _dragging)
+        {
+            _shell.Background = HoverBgBrush;
+            _shell.BorderBrush = DarkTheme.BorderBrush;
+        }
+        else
+        {
+            _shell.Background = IdleBgBrush;
+            _shell.BorderBrush = Brushes.Transparent;
+        }
+    }
+
+    private void SyncTaskbarPosition(bool force)
+    {
+        if (!IsVisible)
+        {
+            return;
+        }
+
+        long now = Environment.TickCount64;
+        if (!force && now - _lastPositionTick < 500)
+        {
+            return;
+        }
+
+        _lastPositionTick = now;
+
+        IntPtr trayHwnd = NativeMethods.FindWindow("Shell_TrayWnd", null);
+        if (trayHwnd == IntPtr.Zero || !NativeMethods.GetWindowRect(trayHwnd, out NativeMethods.RECT trayRect))
+        {
+            return;
+        }
+
+        IntPtr selfHwnd = new WindowInteropHelper(this).Handle;
+        if (IsFullscreenForeground(selfHwnd, trayHwnd))
+        {
+            if (Opacity > 0)
+            {
+                Opacity = 0;
+            }
+
+            return;
+        }
+
+        if (Opacity < 1)
+        {
+            Opacity = 1;
+        }
+
+        double scaleX = 1.0;
+        double scaleY = 1.0;
+        if (PresentationSource.FromVisual(this)?.CompositionTarget is CompositionTarget ct)
+        {
+            scaleX = ct.TransformFromDevice.M11;
+            scaleY = ct.TransformFromDevice.M22;
+        }
+
+        double trayLeft = trayRect.Left * scaleX;
+        double trayTop = trayRect.Top * scaleY;
+        double trayRight = trayRect.Right * scaleX;
+        double trayBottom = trayRect.Bottom * scaleY;
+        double trayHeight = trayBottom - trayTop;
+
+        double anchorRight = trayRight - 140;
+        IntPtr notifyHwnd = NativeMethods.FindWindowEx(trayHwnd, IntPtr.Zero, "TrayNotifyWnd", null);
+        if (notifyHwnd != IntPtr.Zero && NativeMethods.GetWindowRect(notifyHwnd, out NativeMethods.RECT notifyRect))
+        {
+            anchorRight = notifyRect.Left * scaleX - 10;
+        }
+
+        double w = ActualWidth > 1 ? ActualWidth : MinWidth;
+        double desiredLeft = anchorRight - w + _offsetX;
+        double clampedLeft = Math.Clamp(desiredLeft, trayLeft + 8, Math.Max(trayLeft + 8, trayRight - w - 8));
+        double desiredTop = trayTop + Math.Max(0, (trayHeight - BarHeight) / 2.0);
+
+        if (!_dragging)
+        {
+            if (Math.Abs(Left - clampedLeft) > 0.5)
+            {
+                Left = clampedLeft;
+            }
+
+            if (Math.Abs(Top - desiredTop) > 0.5)
+            {
+                Top = desiredTop;
+            }
+        }
+
+        if (selfHwnd != IntPtr.Zero)
+        {
+            NativeMethods.SetWindowPos(
+                selfHwnd,
+                NativeMethods.HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE);
+        }
+    }
+
+    private static bool IsFullscreenForeground(IntPtr selfHwnd, IntPtr trayHwnd)
+    {
+        IntPtr fg = NativeMethods.GetForegroundWindow();
+        if (fg == IntPtr.Zero || fg == selfHwnd || fg == trayHwnd)
+        {
+            return false;
+        }
+
+        if (!NativeMethods.GetWindowRect(fg, out NativeMethods.RECT r))
+        {
+            return false;
+        }
+
+        int screenW = System.Windows.Forms.Screen.PrimaryScreen?.Bounds.Width ?? 0;
+        int screenH = System.Windows.Forms.Screen.PrimaryScreen?.Bounds.Height ?? 0;
+        return screenW > 0 && screenH > 0 &&
+               r.Left <= 0 && r.Top <= 0 &&
+               r.Right >= screenW && r.Bottom >= screenH;
+    }
+
+    private void OnMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        _dragging = true;
+        _dragMoved = false;
+        _dragStartScreen = PointToScreen(e.GetPosition(this));
+        _dragStartOffsetX = _offsetX;
+        CaptureMouse();
+        UpdateShellVisual();
+        e.Handled = true;
+    }
+
+    private void OnMouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_dragging)
+        {
+            return;
+        }
+
+        Point currentScreen = PointToScreen(e.GetPosition(this));
+        double dxPx = currentScreen.X - _dragStartScreen.X;
+        if (Math.Abs(dxPx) > 4)
+        {
+            _dragMoved = true;
+        }
+
+        if (_dragMoved)
+        {
+            double scaleX = PresentationSource.FromVisual(this)?.CompositionTarget?.TransformFromDevice.M11 ?? 1.0;
+            _offsetX = _dragStartOffsetX + dxPx * scaleX;
+            SyncTaskbarPosition(force: true);
+        }
+    }
+
+    private void OnMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_dragging)
+        {
+            return;
+        }
+
+        _dragging = false;
+        ReleaseMouseCapture();
+        UpdateShellVisual();
+
+        if (_dragMoved)
+        {
+            OffsetChanged?.Invoke(_offsetX);
+        }
+        else
+        {
+            OpenMainWindowRequested?.Invoke();
+        }
+
+        e.Handled = true;
+    }
+
+    private static string FormatCompactTypo(LiveHudInsight insight, string? compactCorrection)
+    {
+        if (!string.IsNullOrWhiteSpace(compactCorrection))
+        {
+            string trimmed = compactCorrection.Trim();
+            return trimmed.Length <= 12 ? trimmed : trimmed[..12] + "…";
+        }
+
+        if (!string.IsNullOrWhiteSpace(insight.ErrorTarget))
+        {
+            string target = insight.ErrorTarget.Trim();
+            string shortTarget = target.Length <= 10 ? target : target[..10] + "…";
+            return $"「{shortTarget}」";
+        }
+
+        return "手滑";
+    }
+
+    private static SolidColorBrush CreateFrozenBrush(byte a, byte r, byte g, byte b)
+    {
+        SolidColorBrush brush = new(Color.FromArgb(a, r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+}

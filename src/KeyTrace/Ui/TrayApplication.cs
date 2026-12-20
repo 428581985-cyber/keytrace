@@ -10,7 +10,6 @@ namespace KeyTrace.Ui;
 /// </summary>
 internal sealed class TrayApplication : IDisposable
 {
-    internal const string OpenDashboardMenuText = "查看统计看板";
     internal const string OpenWebPracticeMenuText = "打开网页练习";
     internal const string OpenSettingsMenuText = "设置...";
     internal const string CheckUpdateMenuText = "检查更新与日志";
@@ -50,7 +49,6 @@ internal sealed class TrayApplication : IDisposable
             _miniHudItem,
             _togglePauseItem,
             showWebPractice,
-            onOpenDashboard: () => OpenDashboardRequested?.Invoke(),
             onOpenWebPractice: () => OpenWebPracticeRequested?.Invoke(),
             onOpenSettings: () => OpenSettingsRequested?.Invoke(),
             onCheckUpdate: () => CheckUpdateRequested?.Invoke(),
@@ -80,7 +78,6 @@ internal sealed class TrayApplication : IDisposable
         ToolStripMenuItem miniHudItem,
         ToolStripMenuItem togglePauseItem,
         bool showWebPractice,
-        Action onOpenDashboard,
         Action onOpenWebPractice,
         Action onExit,
         Action? onCheckUpdate = null,
@@ -90,7 +87,6 @@ internal sealed class TrayApplication : IDisposable
         menu.Items.Add(statusItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(openMainItem);
-        menu.Items.Add(new ToolStripMenuItem(OpenDashboardMenuText, null, (_, _) => onOpenDashboard()));
         menu.Items.Add(miniHudItem);
         menu.Items.Add(togglePauseItem);
         if (showWebPractice)
@@ -110,7 +106,6 @@ internal sealed class TrayApplication : IDisposable
     }
 
     public event Action? OpenWindowRequested;
-    public event Action? OpenDashboardRequested;
     public event Action? ToggleMiniHudRequested;
     public event Action? TogglePauseRequested;
     public event Action? OpenWebPracticeRequested;

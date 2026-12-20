@@ -1,19 +1,29 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Media;
 using KeyTrace.Updates;
 
 namespace KeyTrace.Ui;
 
 /// <summary>
-/// 手动检查更新与更新日志弹窗。
+/// 检查更新与更新日志弹窗：内置轻量 Markdown 富文本排版渲染（标题、加粗、行内代码、列表与链接），
+/// 避免直接显示原始 Markdown 符号，并始终展示可读的版本更新日志。
 /// </summary>
 internal sealed class UpdateDialog : Window
 {
+    private static readonly Regex VersionHeadingRegex = new(@"^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$", RegexOptions.Compiled);
+    private static readonly Regex InlineTokenRegex = new(
+        @"\*\*(?<bold>.+?)\*\*|`(?<code>[^`]+)`|\[(?<linkText>[^\]]+)\]\((?<linkUrl>https?://[^)\s]+)\)|(?<bareUrl>https?://\S+)",
+        RegexOptions.Compiled);
+
     private readonly TextBlock _statusText;
-    private readonly TextBox _changelogBox;
+    private readonly StackPanel _notesPanel;
     private readonly Button _updateBtn;
     private readonly Button _openPageBtn;
     private readonly Action _requestExit;
@@ -26,14 +36,19 @@ internal sealed class UpdateDialog : Window
         _requestExit = requestExit;
 
         Title = "KeyTrace 更新与日志";
-        Width = 500;
-        Height = 400;
-        MinWidth = 420;
-        MinHeight = 320;
+        Width = 520;
+        Height = 430;
+        MinWidth = 430;
+        MinHeight = 340;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Background = DarkTheme.BgBrush;
         Foreground = DarkTheme.TextBrush;
         FontFamily = DarkTheme.UiFont;
+
+        if (AppIcons.LoadWindowIcon() is ImageSource appIcon)
+        {
+            Icon = appIcon;
+        }
 
         DarkTheme.ApplyDarkTitleBar(this);
         DarkTheme.ApplyWindowResources(this);
@@ -43,11 +58,11 @@ internal sealed class UpdateDialog : Window
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        StackPanel header = new() { Margin = new Thickness(0, 0, 0, 10) };
+        StackPanel header = new() { Margin = new Thickness(0, 0, 0, 12) };
         header.Children.Add(new TextBlock
         {
             Text = $"KeyTrace {UpdateService.GetCurrentVersion()}",
-            FontSize = 15,
+            FontSize = 16,
             FontWeight = FontWeights.SemiBold,
             Foreground = DarkTheme.TextBrush,
         });
@@ -64,22 +79,19 @@ internal sealed class UpdateDialog : Window
         Grid.SetRow(header, 0);
         root.Children.Add(header);
 
-        _changelogBox = new TextBox
+        _notesPanel = new StackPanel { Margin = new Thickness(2) };
+        ScrollViewer scroll = new()
         {
-            Text = UpdateService.BuiltInChangelog,
-            IsReadOnly = true,
-            TextWrapping = TextWrapping.Wrap,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Background = DarkTheme.PanelBrush,
-            Foreground = DarkTheme.TextBrush,
-            BorderBrush = DarkTheme.BorderBrush,
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(10),
-            FontFamily = DarkTheme.UiFont,
-            FontSize = 12.5,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Focusable = false,
+            Content = _notesPanel,
         };
-        Grid.SetRow(_changelogBox, 1);
-        root.Children.Add(_changelogBox);
+        Border notesCard = DarkTheme.CreateCard(scroll, new Thickness(14, 12, 10, 12));
+        Grid.SetRow(notesCard, 1);
+        root.Children.Add(notesCard);
+
+        RenderNotes(remoteTag: null, remoteBody: null);
 
         DockPanel footer = new() { Margin = new Thickness(0, 12, 0, 0), LastChildFill = false };
 
@@ -136,10 +148,7 @@ internal sealed class UpdateDialog : Window
             return;
         }
 
-        string notes = string.IsNullOrWhiteSpace(result.Latest.Body)
-            ? UpdateService.BuiltInChangelog
-            : $"{result.Latest.TagName}\r\n\r\n{result.Latest.Body.Trim()}";
-        _changelogBox.Text = notes;
+        RenderNotes(result.Latest.TagName, result.Latest.Body);
 
         if (result.HasUpdate)
         {
@@ -178,16 +187,258 @@ internal sealed class UpdateDialog : Window
         }
     }
 
+    private void RenderNotes(string? remoteTag, string? remoteBody)
+    {
+        _notesPanel.Children.Clear();
+
+        List<string> cleanedRemoteLines = ExtractMeaningfulReleaseLines(remoteBody);
+        bool hasRemoteNotes = !string.IsNullOrWhiteSpace(remoteTag) && cleanedRemoteLines.Count > 0;
+
+        if (hasRemoteNotes)
+        {
+            AddVersionHeader(remoteTag!, isLatest: true);
+            AppendMarkdownLines(cleanedRemoteLines);
+
+            // 若内置日志里还有历史版本，附在下方供查阅
+            _notesPanel.Children.Add(new Border
+            {
+                Height = 1,
+                Background = DarkTheme.BorderBrush,
+                Margin = new Thickness(0, 12, 0, 10),
+            });
+            _notesPanel.Children.Add(new TextBlock
+            {
+                Text = "历史更新日志",
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = DarkTheme.DimBrush,
+                Margin = new Thickness(0, 0, 0, 8),
+            });
+        }
+
+        string[] builtInLines = UpdateService.BuiltInChangelog.Replace("\r\n", "\n").Split('\n');
+        AppendMarkdownLines(builtInLines);
+    }
+
+    /// <summary>过滤掉 GitHub Release 里重复的「下载说明」样板段和原始 compare 链接行，保留真正的更新日志。</summary>
+    private static List<string> ExtractMeaningfulReleaseLines(string? body)
+    {
+        List<string> result = [];
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return result;
+        }
+
+        bool skippingDownloadSection = false;
+        foreach (string raw in body.Replace("\r\n", "\n").Split('\n'))
+        {
+            string trimmed = raw.Trim();
+            if (trimmed.StartsWith("## ", StringComparison.Ordinal) || trimmed.StartsWith("### ", StringComparison.Ordinal))
+            {
+                string headingText = trimmed.TrimStart('#').Trim();
+                skippingDownloadSection =
+                    headingText.Contains("下载", StringComparison.OrdinalIgnoreCase) ||
+                    headingText.Contains("Download", StringComparison.OrdinalIgnoreCase);
+                if (skippingDownloadSection)
+                {
+                    continue;
+                }
+            }
+
+            if (skippingDownloadSection)
+            {
+                continue;
+            }
+
+            if (trimmed.StartsWith("**Full Changelog**", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.StartsWith("Full Changelog:", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            result.Add(raw);
+        }
+
+        // 去掉首尾空行
+        while (result.Count > 0 && string.IsNullOrWhiteSpace(result[0]))
+        {
+            result.RemoveAt(0);
+        }
+
+        while (result.Count > 0 && string.IsNullOrWhiteSpace(result[^1]))
+        {
+            result.RemoveAt(result.Count - 1);
+        }
+
+        return result;
+    }
+
+    private void AppendMarkdownLines(IEnumerable<string> lines)
+    {
+        bool firstBlock = _notesPanel.Children.Count == 0;
+        foreach (string raw in lines)
+        {
+            string trimmed = raw.Trim();
+            if (trimmed.Length == 0)
+            {
+                continue;
+            }
+
+            if (VersionHeadingRegex.IsMatch(trimmed))
+            {
+                AddVersionHeader(trimmed, isLatest: firstBlock);
+                firstBlock = false;
+                continue;
+            }
+
+            if (trimmed.StartsWith("### ", StringComparison.Ordinal) ||
+                trimmed.StartsWith("## ", StringComparison.Ordinal) ||
+                trimmed.StartsWith("# ", StringComparison.Ordinal))
+            {
+                string heading = trimmed.TrimStart('#').Trim();
+                _notesPanel.Children.Add(new TextBlock
+                {
+                    Text = heading,
+                    FontSize = 13,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = DarkTheme.TextBrush,
+                    Margin = new Thickness(0, firstBlock ? 0 : 10, 0, 5),
+                    TextWrapping = TextWrapping.Wrap,
+                });
+                firstBlock = false;
+                continue;
+            }
+
+            if (trimmed.StartsWith("- ", StringComparison.Ordinal) || trimmed.StartsWith("* ", StringComparison.Ordinal))
+            {
+                string itemText = trimmed[2..].Trim();
+                Grid row = new() { Margin = new Thickness(0, 0, 0, 5) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                TextBlock dot = new()
+                {
+                    Text = "•",
+                    FontSize = 12.5,
+                    Foreground = DarkTheme.GreenBrush,
+                    VerticalAlignment = VerticalAlignment.Top,
+                };
+                TextBlock content = BuildFormattedTextBlock(itemText);
+                Grid.SetColumn(dot, 0);
+                Grid.SetColumn(content, 1);
+                row.Children.Add(dot);
+                row.Children.Add(content);
+                _notesPanel.Children.Add(row);
+                firstBlock = false;
+                continue;
+            }
+
+            TextBlock para = BuildFormattedTextBlock(trimmed);
+            para.Margin = new Thickness(0, 0, 0, 6);
+            _notesPanel.Children.Add(para);
+            firstBlock = false;
+        }
+    }
+
+    private void AddVersionHeader(string version, bool isLatest)
+    {
+        TextBlock tb = new()
+        {
+            Text = version,
+            FontFamily = DarkTheme.MonoFont,
+            FontSize = 13.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = isLatest ? DarkTheme.GreenBrush : DarkTheme.TextBrush,
+            Margin = new Thickness(0, _notesPanel.Children.Count == 0 ? 0 : 10, 0, 6),
+        };
+        _notesPanel.Children.Add(tb);
+    }
+
+    private static TextBlock BuildFormattedTextBlock(string markdownLine)
+    {
+        TextBlock tb = new()
+        {
+            FontSize = 12.5,
+            Foreground = DarkTheme.TextBrush,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 19,
+        };
+
+        int cursor = 0;
+        foreach (Match m in InlineTokenRegex.Matches(markdownLine))
+        {
+            if (m.Index > cursor)
+            {
+                tb.Inlines.Add(new Run(markdownLine[cursor..m.Index]));
+            }
+
+            if (m.Groups["bold"].Success)
+            {
+                tb.Inlines.Add(new Run(m.Groups["bold"].Value) { FontWeight = FontWeights.SemiBold });
+            }
+            else if (m.Groups["code"].Success)
+            {
+                tb.Inlines.Add(new Run(m.Groups["code"].Value)
+                {
+                    FontFamily = DarkTheme.MonoFont,
+                    FontSize = 11.8,
+                    Foreground = DarkTheme.GreenBrush,
+                });
+            }
+            else if (m.Groups["linkText"].Success)
+            {
+                string url = m.Groups["linkUrl"].Value;
+                tb.Inlines.Add(CreateLink(m.Groups["linkText"].Value, url));
+            }
+            else if (m.Groups["bareUrl"].Success)
+            {
+                string url = m.Groups["bareUrl"].Value.TrimEnd('.', ',', ')', ';');
+                tb.Inlines.Add(CreateLink(url, url));
+            }
+
+            cursor = m.Index + m.Length;
+        }
+
+        if (cursor < markdownLine.Length)
+        {
+            tb.Inlines.Add(new Run(markdownLine[cursor..]));
+        }
+
+        return tb;
+    }
+
+    private static Hyperlink CreateLink(string label, string url)
+    {
+        Hyperlink link = new(new Run(label))
+        {
+            Foreground = DarkTheme.BlueBrush,
+            TextDecorations = null,
+            Cursor = System.Windows.Input.Cursors.Hand,
+        };
+        link.Click += (_, _) =>
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch
+            {
+                // Ignore browser launch errors
+            }
+        };
+        return link;
+    }
+
     private void OpenReleasePage()
     {
         string url = _latestRelease?.HtmlUrl ?? UpdateService.RepoReleasesPageUrl;
         try
         {
-            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignore shell open error.
+            _statusText.Text = $"无法打开浏览器：{ex.Message}";
         }
     }
 }

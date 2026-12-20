@@ -19,12 +19,17 @@ internal sealed class UserConfig
     };
 
     public bool ShowMiniHud { get; set; } = true;
+    /// <summary>实时状态显示模式：floating（桌面悬浮条）、taskbar（嵌入任务栏）、hidden（仅托盘静默）。</summary>
+    public string HudMode { get; set; } = "floating";
+    public double TaskbarHudOffsetX { get; set; }
     public bool MiniHudExpanded { get; set; } = true;
     public double? MiniHudLeft { get; set; }
     public double? MiniHudTop { get; set; }
     public bool HideLiveText { get; set; }
     public bool CaptureText { get; set; } = true;
     public bool AutoCheckUpdates { get; set; }
+    public bool StartSilentOnBoot { get; set; } = true;
+    public bool EnableGlobalHotkey { get; set; } = true;
     public string? ImeOverride { get; set; }
     public List<string> ExtraExclusions { get; set; } = [];
     public string? WebPracticeUrl { get; set; }
@@ -80,12 +85,16 @@ internal sealed class UserConfig
     public UserConfig Clone() => new()
     {
         ShowMiniHud = ShowMiniHud,
+        HudMode = HudMode,
+        TaskbarHudOffsetX = TaskbarHudOffsetX,
         MiniHudExpanded = MiniHudExpanded,
         MiniHudLeft = MiniHudLeft,
         MiniHudTop = MiniHudTop,
         HideLiveText = HideLiveText,
         CaptureText = CaptureText,
         AutoCheckUpdates = AutoCheckUpdates,
+        StartSilentOnBoot = StartSilentOnBoot,
+        EnableGlobalHotkey = EnableGlobalHotkey,
         ImeOverride = ImeOverride,
         ExtraExclusions = [.. ExtraExclusions],
         WebPracticeUrl = WebPracticeUrl,
@@ -117,6 +126,25 @@ internal sealed class UserConfig
         {
             MiniHudTop = null;
         }
+
+        if (double.IsNaN(TaskbarHudOffsetX) || double.IsInfinity(TaskbarHudOffsetX))
+        {
+            TaskbarHudOffsetX = 0;
+        }
+
+        string mode = (HudMode ?? "").Trim().ToLowerInvariant();
+        if (mode is not ("floating" or "taskbar" or "hidden"))
+        {
+            mode = ShowMiniHud ? "floating" : "hidden";
+        }
+
+        if (!ShowMiniHud && mode == "floating")
+        {
+            mode = "hidden";
+        }
+
+        HudMode = mode;
+        ShowMiniHud = mode != "hidden";
 
         if (string.IsNullOrWhiteSpace(ImeOverride) || string.Equals(ImeOverride, "auto", StringComparison.OrdinalIgnoreCase))
         {

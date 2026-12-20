@@ -1,21 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <defs>
-    <linearGradient id="bgActive" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#34D399" />
-      <stop offset="100%" stop-color="#0D9468" />
+    <linearGradient id="kStem" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6EE7B7" />
+      <stop offset="50%" stop-color="#34D399" />
+      <stop offset="100%" stop-color="#10B981" />
     </linearGradient>
+    <linearGradient id="kArm" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34D399" />
+      <stop offset="55%" stop-color="#10B981" />
+      <stop offset="100%" stop-color="#059669" />
+    </linearGradient>
+    <filter id="softShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#042F2E" flood-opacity="0.22" />
+    </filter>
   </defs>
-
-  <!-- Modern minimalist squircle base -->
-  <rect x="16" y="16" width="224" height="224" rx="54" fill="url(#bgActive)" />
-  <rect x="17" y="17" width="222" height="222" rx="53" fill="none" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="2" />
-
-  <!-- Negative-space geometric K mark -->
-  <rect x="66" y="66" width="26" height="124" rx="13" fill="#FFFFFF" />
-  <path d="M 178 79 L 122 128 L 178 177"
-        fill="none"
-        stroke="#FFFFFF"
-        stroke-width="26"
-        stroke-linecap="round"
-        stroke-linejoin="round" />
+  <g transform="translate(128 128) scale(1.12) translate(-129.5 -128)" filter="url(#softShadow)">
+    <rect x="46" y="46" width="34" height="164" rx="17" fill="url(#kStem)" />
+    <path d="M 196 63 L 122 128 L 196 193"
+          fill="none"
+          stroke="url(#kArm)"
+          stroke-width="34"
+          stroke-linecap="round"
+          stroke-linejoin="round" />
+  </g>
 </svg>

@@ -87,9 +87,6 @@ internal static class Program
             case "words":
                 return BuildWords(args[1..]);
 
-            case "dashboard":
-                return BuildDashboard(args[1..]);
-
             case "drill":
                 return BuildDrill(args[1..]);
 
@@ -128,7 +125,6 @@ internal static class Program
               label      导出金标标注表，人工打勾后用来校准判定规则
               export     把统计翻译成别人的格式（支持 keybr / csv / json）
               words      按弱键生成中文或符号练习串
-              dashboard  生成单文件 HTML 看板，双击就开
               drill      生成单文件练习页，一屏一个字，练完给成绩
               pause      暂停录制（等同托盘菜单 / Ctrl+Alt+P）
               resume     继续录制
@@ -214,7 +210,8 @@ internal static class Program
             traceText: HasFlag(args, "--debug-text"),
             showSignal: show,
             imeOverride: config.ImeOverride,
-            baseDirectory: baseDir);
+            baseDirectory: baseDir,
+            enableGlobalHotkey: config.EnableGlobalHotkey);
 
         return DesktopAppHost.RunDaemon(
             collector,
@@ -745,45 +742,6 @@ internal static class Program
         }
 
         return System.Text.Encoding.UTF8.GetString(stream.ToArray());
-    }
-
-    /// <summary>生成自包含 HTML 看板。数据内嵌，不联网、不发请求。</summary>
-    private static int BuildDashboard(string[] args)
-    {
-        ConsoleBridge.Attach();
-
-        string statsPath = Value(args, "--stats") ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".keytrace",
-            "stats.json");
-
-        if (!File.Exists(statsPath))
-        {
-            Console.Error.WriteLine($"找不到 {statsPath}，先跑 keytrace stats。");
-            return 1;
-        }
-
-        string output = Value(args, "--out") ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".keytrace",
-            "report.html");
-
-        string json = File.ReadAllText(statsPath);
-        try
-        {
-            using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(json);
-        }
-        catch (System.Text.Json.JsonException ex)
-        {
-            Console.Error.WriteLine($"{statsPath} 不是合法 JSON：{ex.Message}");
-            return 1;
-        }
-
-        Dashboard.Write(output, json);
-
-        long size = new FileInfo(output).Length;
-        Console.WriteLine($"→ {output}（{size / 1024} KB，数据已内嵌，断网也能开）");
-        return 0;
     }
 
     /// <summary>按弱键生成练习串：中文按双拼码反查字，符号用真实代码片段。</summary>

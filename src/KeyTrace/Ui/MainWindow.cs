@@ -28,7 +28,6 @@ internal sealed class MainWindow : Window
     private readonly Ellipse _statusDot;
     private readonly TextBlock _statusText;
     private readonly Button _settingsBtn;
-    private readonly Button _dashboardBtn;
     private readonly Button _actionBtn;
     private readonly TextBlock _dateText;
     private readonly TextBlock _countValueText;
@@ -82,14 +81,8 @@ internal sealed class MainWindow : Window
         _settingsBtn = DarkTheme.CreateButton("设置", primary: false, compact: true);
         _settingsBtn.Padding = new Thickness(10, 4, 10, 4);
         _settingsBtn.Margin = new Thickness(0, 0, 6, 0);
-        _settingsBtn.ToolTip = "打开设置（悬浮条、隐私明文与更新）";
+        _settingsBtn.ToolTip = "打开设置";
         _settingsBtn.Click += (_, _) => OpenSettingsRequested?.Invoke();
-
-        _dashboardBtn = DarkTheme.CreateButton("统计看板", primary: false, compact: true);
-        _dashboardBtn.Padding = new Thickness(10, 4, 10, 4);
-        _dashboardBtn.Margin = new Thickness(0, 0, 6, 0);
-        _dashboardBtn.ToolTip = "生成并在浏览器中打开本地离线统计看板";
-        _dashboardBtn.Click += (_, _) => OpenDashboardRequested?.Invoke();
 
         _actionBtn = DarkTheme.CreateButton(isViewerMode ? "升级后台" : "暂停", primary: isViewerMode, compact: true);
         _actionBtn.Padding = new Thickness(10, 4, 10, 4);
@@ -176,7 +169,6 @@ internal sealed class MainWindow : Window
     public bool AllowClose { get; set; }
 
     public event Action? TogglePauseRequested;
-    public event Action? OpenDashboardRequested;
     public event Action? OpenSettingsRequested;
 
     public void BringToFront()
@@ -301,7 +293,6 @@ internal sealed class MainWindow : Window
 
         StackPanel rightActions = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         rightActions.Children.Add(_settingsBtn);
-        rightActions.Children.Add(_dashboardBtn);
         rightActions.Children.Add(_actionBtn);
         DockPanel.SetDock(rightActions, Dock.Right);
         header.Children.Add(rightActions);

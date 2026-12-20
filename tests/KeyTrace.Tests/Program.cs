@@ -33,11 +33,10 @@ internal static class Program
         ZhSelectionTests();
         SymbolSelectionTests();
         AccuracyGuardTests();
-        DashboardTests();
         DrillPageTests();
         DrillHistoryTests();
         UserConfigTests();
-        StandaloneDashboardAndTrayTests();
+        TrayMenuTests();
         ExclusionListTests();
         LiveTelemetryTests();
         DesktopStatsServiceTests();
@@ -523,20 +522,6 @@ internal static class Program
         True("空 stats 回落默认常用符号", SymbolSelector.WeakSymbolsFromStatsJson("{}", limit: 4).Count == 4);
     }
 
-    private static void DashboardTests()
-    {
-        Section("看板");
-
-        string html = Dashboard.Build("{\"totals\":{\"typos\":1}}");
-        True("数据被内嵌", html.Contains("\"totals\""));
-        False("占位符已替换", html.Contains("__DATA__"));
-        False("不引用任何外部资源", html.Contains("http://") || html.Contains("https://"));
-        False("没有外链脚本或样式", html.Contains("src=") || html.Contains("@import"));
-        True("中文界面", html.Contains("打字画像"));
-        True("包含准确率护栏提醒逻辑", html.Contains("准确率护栏提醒"));
-        True("速度正常时不误报倍慢", html.Contains("速度正常"));
-    }
-
     private static void AccuracyGuardTests()
     {
         Section("准确率护栏");
@@ -647,8 +632,11 @@ internal static class Program
         {
             UserConfig def = UserConfig.Load(dir);
             True("默认开启悬浮条", def.ShowMiniHud);
+            Eq("默认状态显示模式为桌面悬浮条", "floating", def.HudMode);
             True("默认展开悬浮条识别详情", def.MiniHudExpanded);
             True("默认开启 UIA 文本采集", def.CaptureText);
+            True("默认开机静默启动", def.StartSilentOnBoot);
+            True("默认启用全局热键", def.EnableGlobalHotkey);
             False("默认关闭启动自动检查更新", def.AutoCheckUpdates);
             False("默认显示明文", def.HideLiveText);
             True("默认不配置网页练习地址（与外部网页解耦）", def.WebPracticeUrl is null && !def.HasWebPracticeUrl);
@@ -657,12 +645,16 @@ internal static class Program
 
             UserConfig custom = new()
             {
-                ShowMiniHud = false,
+                ShowMiniHud = true,
+                HudMode = "taskbar",
+                TaskbarHudOffsetX = -48,
                 MiniHudExpanded = false,
                 MiniHudLeft = 320,
                 MiniHudTop = 180,
                 HideLiveText = true,
                 CaptureText = false,
+                StartSilentOnBoot = false,
+                EnableGlobalHotkey = false,
                 AutoCheckUpdates = true,
                 ImeOverride = "  shuangpin/ziranma ",
                 ExtraExclusions = [" bank.exe ", "BANK.exe", "", "wechat.exe"],
@@ -671,11 +663,15 @@ internal static class Program
             custom.Save(dir);
 
             UserConfig reloaded = UserConfig.Load(dir);
-            False("悬浮条状态往返", reloaded.ShowMiniHud);
+            True("任务栏模式开启状态往返", reloaded.ShowMiniHud);
+            Eq("状态显示模式往返", "taskbar", reloaded.HudMode);
+            True("任务栏偏移往返", Math.Abs(reloaded.TaskbarHudOffsetX - (-48)) < 0.1);
             False("悬浮条展开状态往返", reloaded.MiniHudExpanded);
             True("坐标往返", Math.Abs((reloaded.MiniHudLeft ?? 0) - 320) < 0.1 && Math.Abs((reloaded.MiniHudTop ?? 0) - 180) < 0.1);
             True("隐私模式往返", reloaded.HideLiveText);
             False("纯键码开关往返", reloaded.CaptureText);
+            False("开机静默开关往返", reloaded.StartSilentOnBoot);
+            False("全局热键开关往返", reloaded.EnableGlobalHotkey);
             True("自动检查更新开关往返", reloaded.AutoCheckUpdates);
             Eq("输入法方案往返并 trim", "shuangpin/ziranma", reloaded.ImeOverride ?? "");
             Eq("排除列表去重与清理空白", "2", reloaded.ExtraExclusions.Count.ToString());
@@ -715,12 +711,12 @@ internal static class Program
         }
     }
 
-    private static void StandaloneDashboardAndTrayTests()
+    private static void TrayMenuTests()
     {
-        Section("StandaloneDashboardAndTray");
+        Section("TrayMenu");
 
-        // 1. 托盘菜单：默认（未配置网页地址）不显示"打开网页练习"，始终显示"查看统计看板"
-        bool dashboardClicked = false;
+        // 1. 托盘菜单：默认（未配置网页地址）不显示"打开网页练习"
+        bool settingsClicked = false;
         bool webClicked = false;
         using (System.Windows.Forms.ContextMenuStrip standaloneMenu = TrayApplication.BuildContextMenu(
             new System.Windows.Forms.ToolStripMenuItem("status"),
@@ -728,21 +724,21 @@ internal static class Program
             new System.Windows.Forms.ToolStripMenuItem("hud"),
             new System.Windows.Forms.ToolStripMenuItem("pause"),
             showWebPractice: false,
-            onOpenDashboard: () => dashboardClicked = true,
             onOpenWebPractice: () => webClicked = true,
-            onExit: () => { }))
+            onExit: () => { },
+            onOpenSettings: () => settingsClicked = true))
         {
             System.Collections.Generic.List<string?> texts = [.. standaloneMenu.Items
                 .Cast<System.Windows.Forms.ToolStripItem>()
                 .Select(i => i.Text)];
-            True("独立模式托盘包含查看统计看板", texts.Contains(TrayApplication.OpenDashboardMenuText));
+            True("独立模式托盘包含设置入口", texts.Contains(TrayApplication.OpenSettingsMenuText));
             False("独立模式托盘隐藏打开网页练习", texts.Contains(TrayApplication.OpenWebPracticeMenuText));
 
-            System.Windows.Forms.ToolStripItem dashItem = standaloneMenu.Items
+            System.Windows.Forms.ToolStripItem settingsItem = standaloneMenu.Items
                 .Cast<System.Windows.Forms.ToolStripItem>()
-                .First(i => i.Text == TrayApplication.OpenDashboardMenuText);
-            dashItem.PerformClick();
-            True("点击查看统计看板触发回调", dashboardClicked);
+                .First(i => i.Text == TrayApplication.OpenSettingsMenuText);
+            settingsItem.PerformClick();
+            True("点击设置触发回调", settingsClicked);
             False("独立模式不触发网页练习回调", webClicked);
         }
 
@@ -753,14 +749,12 @@ internal static class Program
             new System.Windows.Forms.ToolStripMenuItem("hud"),
             new System.Windows.Forms.ToolStripMenuItem("pause"),
             showWebPractice: true,
-            onOpenDashboard: () => { },
             onOpenWebPractice: () => webClicked = true,
             onExit: () => { }))
         {
             System.Collections.Generic.List<string?> texts = [.. linkedMenu.Items
                 .Cast<System.Windows.Forms.ToolStripItem>()
                 .Select(i => i.Text)];
-            True("配置网页地址时托盘保留查看统计看板", texts.Contains(TrayApplication.OpenDashboardMenuText));
             True("配置网页地址时托盘显示打开网页练习", texts.Contains(TrayApplication.OpenWebPracticeMenuText));
 
             System.Windows.Forms.ToolStripItem webItem = linkedMenu.Items
@@ -768,121 +762,6 @@ internal static class Program
                 .First(i => i.Text == TrayApplication.OpenWebPracticeMenuText);
             webItem.PerformClick();
             True("点击打开网页练习触发回调", webClicked);
-        }
-
-        // 3. 独立一键生成并打开本地离线统计看板（含空数据、近 7 天数据、历史回退、异常兜底）
-        string baseDir = Path.Combine(Path.GetTempPath(), "keytrace-dash-" + Guid.NewGuid().ToString("N")[..8]);
-        string eventsDir = Path.Combine(baseDir, "events");
-        try
-        {
-            DateOnly today = new(2026, 11, 25);
-
-            // 3a. 空目录不崩溃，生成合法空看板并给出提示
-            bool flushed = false;
-            string? openedPath = null;
-            string? notified = null;
-            DashboardGenerationResult emptyRes = DesktopAppHost.OpenStandaloneDashboard(
-                eventsDir,
-                baseDir,
-                flushEvents: () => flushed = true,
-                openPath: p => openedPath = p,
-                notify: m => notified = m,
-                todayOverride: today);
-            True("空事件目录生成看板不崩溃", emptyRes.Success);
-            True("生成前调用落盘刷新", flushed);
-            Eq("空事件目录事件数为 0", "0", emptyRes.EventCount.ToString());
-            Eq("空看板路径与打开路径一致", Dashboard.ReportFilePath(baseDir), openedPath ?? "");
-            True("空看板已落盘", File.Exists(openedPath!));
-            True("空事件目录给出友好提示", !string.IsNullOrEmpty(notified));
-            string emptyHtml = File.ReadAllText(openedPath!);
-            True("空看板为完整离线 HTML", emptyHtml.Contains("打字画像") && !emptyHtml.Contains("__DATA__"));
-            False("空看板不含任何外链", emptyHtml.Contains("http://") || emptyHtml.Contains("https://"));
-
-            // 3b. 有近期事件时汇总并写入真实统计
-            Directory.CreateDirectory(eventsDir);
-            long t0 = new DateTimeOffset(today.ToDateTime(new TimeOnly(9, 30))).ToUnixTimeMilliseconds();
-            System.Collections.Generic.List<string> lines = [];
-            for (int i = 0; i < 6; i++)
-            {
-                lines.Add(new KeyEvent
-                {
-                    Ts = t0 + i * 200,
-                    Mono = 1000 + i * 200,
-                    Ev = "kd",
-                    Vk = 'A' + i,
-                    Sc = 30,
-                    Mods = 0,
-                    Exe = "notepad.exe",
-                    Sid = "s1",
-                }.ToJsonLine());
-            }
-
-            File.WriteAllLines(Path.Combine(eventsDir, $"{today:yyyy-MM-dd}.jsonl"), lines);
-
-            openedPath = null;
-            notified = null;
-            DashboardGenerationResult populatedRes = DesktopAppHost.OpenStandaloneDashboard(
-                eventsDir,
-                baseDir,
-                flushEvents: null,
-                openPath: p => openedPath = p,
-                notify: m => notified = m,
-                todayOverride: today);
-            True("有近期事件时成功生成看板", populatedRes.Success && populatedRes.EventCount == 6);
-            False("有近期事件时不回退全部历史", populatedRes.UsedAllHistory);
-            True("有近期事件时不弹空数据提醒", notified is null);
-            string populatedHtml = File.ReadAllText(openedPath!);
-            True("看板内嵌实际应用数据", populatedHtml.Contains("notepad.exe"));
-
-            // 3c. 近 7 天无事件但更早有历史数据时自动回退全部历史
-            File.Delete(Path.Combine(eventsDir, $"{today:yyyy-MM-dd}.jsonl"));
-            DateOnly olderDay = today.AddDays(-20);
-            long olderTs = new DateTimeOffset(olderDay.ToDateTime(new TimeOnly(14, 0))).ToUnixTimeMilliseconds();
-            File.WriteAllLines(Path.Combine(eventsDir, $"{olderDay:yyyy-MM-dd}.jsonl"), [
-                new KeyEvent
-                {
-                    Ts = olderTs,
-                    Mono = 1000,
-                    Ev = "kd",
-                    Vk = 'K',
-                    Sc = 37,
-                    Mods = 0,
-                    Exe = "code.exe",
-                    Sid = "s-old",
-                }.ToJsonLine(),
-            ]);
-
-            DashboardGenerationResult historyRes = DesktopAppHost.OpenStandaloneDashboard(
-                eventsDir,
-                baseDir,
-                flushEvents: null,
-                openPath: _ => { },
-                notify: _ => { },
-                todayOverride: today);
-            True("近 7 天为空时自动回退全部历史", historyRes.Success && historyRes.UsedAllHistory && historyRes.EventCount == 1);
-
-            // 3d. 输出目标被文件占用导致无法写入时优雅报错、不抛异常、不打开浏览器
-            string blockedBase = Path.Combine(baseDir, "not-a-directory");
-            File.WriteAllText(blockedBase, "blocker");
-            bool openedOnFail = false;
-            string? failNotice = null;
-            DashboardGenerationResult failRes = DesktopAppHost.OpenStandaloneDashboard(
-                eventsDir,
-                blockedBase,
-                flushEvents: null,
-                openPath: _ => openedOnFail = true,
-                notify: m => failNotice = m,
-                todayOverride: today);
-            False("写入失败时返回 Success=false 且不崩溃", failRes.Success);
-            False("写入失败时不尝试打开浏览器", openedOnFail);
-            True("写入失败时通过托盘提示错误", !string.IsNullOrEmpty(failNotice));
-        }
-        finally
-        {
-            if (Directory.Exists(baseDir))
-            {
-                Directory.Delete(baseDir, recursive: true);
-            }
         }
     }
 
