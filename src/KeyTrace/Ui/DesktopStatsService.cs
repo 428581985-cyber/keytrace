@@ -113,7 +113,7 @@ internal static class DesktopStatsService
         foreach (EventRecord e in stream)
         {
             ct.ThrowIfCancellationRequested();
-            if (e.Ev == "kd" && e.Sc != 0 && !KeyCatalog.IsModifier(e.Vk) && !e.HasCommandModifier)
+            if (e.Ev == "kc" || (e.Ev == "kd" && e.Sc != 0 && !KeyCatalog.IsModifier(e.Vk) && !e.HasCommandModifier))
             {
                 DateTime localTime = DateTimeOffset.FromUnixTimeMilliseconds(e.Ts).ToLocalTime().DateTime;
                 if (DateOnly.FromDateTime(localTime) == today)
@@ -163,7 +163,7 @@ internal static class DesktopStatsService
 
         foreach (EventRecord e in events)
         {
-            if (e.Ev == "kd" && e.Sc != 0 && !KeyCatalog.IsModifier(e.Vk) && !e.HasCommandModifier)
+            if (e.Ev == "kc" || (e.Ev == "kd" && e.Sc != 0 && !KeyCatalog.IsModifier(e.Vk) && !e.HasCommandModifier))
             {
                 DateTime localTime = DateTimeOffset.FromUnixTimeMilliseconds(e.Ts).ToLocalTime().DateTime;
                 DateOnly day = DateOnly.FromDateTime(localTime);

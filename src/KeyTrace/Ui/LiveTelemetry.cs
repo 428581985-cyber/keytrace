@@ -295,6 +295,14 @@ internal sealed class LiveTelemetry
                 return;
             }
 
+            if (ev == "kc")
+            {
+                _lastEventTs = Math.Max(_lastEventTs ?? 0, effectiveTs);
+                _liveKeyTimestamps.Add(effectiveTs);
+                _sessionKeystrokes++;
+                return;
+            }
+
             if (ev == "kd")
             {
                 bool hasCommandMod = (mods & 0b1110) != 0;

@@ -525,14 +525,25 @@ internal sealed class RawInputCollector : IDisposable
         }
 
         // 第一层：彻底过滤所有 Ctrl/Alt/Win 组合快捷键、纯修饰键及功能键/媒体键
-        if (!ShouldRecordKeyEvent(kb.VKey, mods))
+        // 第二层：仅在文本输入场景（Edit / 可编辑文档 / 编辑器与终端）做完整录制分析
+        // 被过滤的非修饰真实按下按键仍记为轻量 "kc" 计数事件，只累加今日击键与分时段统计，不做打字分析
+        bool filteredByShortcut = !ShouldRecordKeyEvent(kb.VKey, mods);
+        bool filteredByScene = !filteredByShortcut && _onlyRecordTextInputs && !_sampler.IsEditableTextFocusedFor((int)pid, exe);
+        if (filteredByShortcut || filteredByScene)
         {
-            return;
-        }
+            if (!isUp && !isRepeat && !KeyCatalog.IsModifier(kb.VKey))
+            {
+                KeyEvent countOnly = new()
+                {
+                    Ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    Mono = mono,
+                    Ev = "kc",
+                };
+                _writer.Write(countOnly.ToJsonLine(), today);
+                EventCount++;
+                EventRecorded?.Invoke(countOnly);
+            }
 
-        // 第二层：仅在文本输入场景（Edit / 可编辑文档 / 编辑器与终端）录制，过滤网页单键快捷键与游戏按键
-        if (_onlyRecordTextInputs && !_sampler.IsEditableTextFocusedFor((int)pid, exe))
-        {
             return;
         }
 

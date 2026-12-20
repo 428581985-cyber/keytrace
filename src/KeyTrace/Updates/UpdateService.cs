@@ -43,6 +43,9 @@ internal static class UpdateService
     internal static string ActiveReleasesPageUrl => RepoReleasesPageUrl;
 
     internal const string BuiltInChangelog =
+        "v0.5.1\r\n" +
+        "- Windows 安装向导与卸载界面全面汉化为简体中文（含默认勾选创建桌面快捷方式与安装完成后立即启动）。\r\n" +
+        "- 优化非文本输入框与快捷键场景：按键仍会实时累加「今日击键」与「分时段击键」，保持响应感，同时严格不进入打字速度、错键与弱键分析。\r\n\r\n" +
         "v0.5.0\r\n" +
         "- 内置本机只读数据桥接，直连 app.keytrace.me，彻底告别本地 Node 网页服务与端口冲突。\r\n" +
         "- 提供轻量桌面安装包，支持桌面端独立自更新。\r\n" +
