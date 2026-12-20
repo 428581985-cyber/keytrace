@@ -1,4 +1,4 @@
-# KeyTrace
+# <img src="assets/keytrace.svg" alt="KeyTrace" width="32" height="32" align="absmiddle" /> KeyTrace
 
 > **Local-first global keystroke telemetry & typo-attribution engine for Windows** — captures real-world typing with Raw Input and UI Automation diffs, separates motor slips from structural rewording, and generates targeted drills completely offline.
 
