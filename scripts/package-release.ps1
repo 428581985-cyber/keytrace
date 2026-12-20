@@ -53,6 +53,8 @@ New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
 
 $ZipName = "KeyTrace-$Version-$Runtime.zip"
 $ZipPath = Join-Path $DistDir $ZipName
+$ExeName = "KeyTrace-$Version-$Runtime.exe"
+$ExePath = Join-Path $DistDir $ExeName
 $WorkRoot = Join-Path $DistDir ("_work-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $PublishDir = Join-Path $WorkRoot 'publish'
 $StageDir = Join-Path $WorkRoot 'stage'
@@ -115,7 +117,9 @@ try {
         Copy-Item -Path $srcPath -Destination (Join-Path $StageDir $item.Dst) -Force
     }
 
-    Write-Host "[3/3] Creating $ZipName and SHA256SUMS.txt..."
+    Write-Host "[3/3] Creating $ExeName, $ZipName and SHA256SUMS.txt..."
+    Copy-Item -Path $publishedExe -Destination $ExePath -Force
+
     if (Test-Path $ZipPath) {
         Remove-Item -Path $ZipPath -Force
     }
@@ -128,8 +132,10 @@ try {
         $false
     )
 
-    $zipFiles = Get-ChildItem -Path $DistDir -Filter 'KeyTrace-*.zip' -File | Sort-Object Name
-    $sumLines = foreach ($file in $zipFiles) {
+    $releaseFiles = Get-ChildItem -Path $DistDir -File | Where-Object {
+        $_.Name -like 'KeyTrace-*.exe' -or $_.Name -like 'KeyTrace-*.zip'
+    } | Sort-Object Name
+    $sumLines = foreach ($file in $releaseFiles) {
         $hash = (Get-FileHash -Path $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         "$hash  $($file.Name)"
     }
@@ -138,8 +144,10 @@ try {
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($sumsPath, (($sumLines -join "`n") + "`n"), $utf8NoBom)
 
+    $exeSizeMB = [math]::Round((Get-Item $ExePath).Length / 1MB, 2)
     $zipSizeMB = [math]::Round((Get-Item $ZipPath).Length / 1MB, 2)
     Write-Host ''
+    Write-Host "Packaged: $ExePath ($exeSizeMB MB)"
     Write-Host "Packaged: $ZipPath ($zipSizeMB MB)"
     Write-Host "Checksums: $sumsPath"
     foreach ($line in $sumLines) {

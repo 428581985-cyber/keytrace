@@ -118,6 +118,7 @@ jobs:
         with:
           name: KeyTrace-${{ steps.meta.outputs.version }}-win-x64
           path: |
+            dist/KeyTrace-*.exe
             dist/KeyTrace-*.zip
             dist/SHA256SUMS.txt
           if-no-files-found: error
@@ -128,6 +129,12 @@ jobs:
         with:
           tag_name: ${{ steps.meta.outputs.version }}
           generate_release_notes: true
+          body: |
+            ## 下载 / Downloads
+
+            - **推荐直接运行（单文件免解压）**：`KeyTrace-${{ steps.meta.outputs.version }}-win-x64.exe` — 下载后双击直接运行（首次运行若触发 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」即可）。
+            - **便携压缩包（含开机自启脚本）**：`KeyTrace-${{ steps.meta.outputs.version }}-win-x64.zip` — 同时供桌面端「检查更新」自动更新使用。
           files: |
+            dist/KeyTrace-*.exe
             dist/KeyTrace-*.zip
             dist/SHA256SUMS.txt
