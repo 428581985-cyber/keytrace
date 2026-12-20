@@ -37,8 +37,6 @@ internal sealed class MiniHudWindow : Window
     private readonly TextBlock _verdictText;
 
     private readonly MenuItem _pauseMenuItem;
-    private readonly MenuItem _expandMenuItem;
-    private readonly MenuItem _privacyMenuItem;
 
     private bool _expanded;
     private bool _hideLiveText;
@@ -231,45 +229,20 @@ internal sealed class MiniHudWindow : Window
 
         Content = _shell;
 
-        _pauseMenuItem = new MenuItem
-        {
-            Header = "暂停录制",
-            IsEnabled = canTogglePause,
-        };
-        _pauseMenuItem.Click += (_, _) => TogglePauseRequested?.Invoke();
+        _pauseMenuItem = DarkTheme.CreateDarkMenuItem(
+            "暂停录制",
+            () => TogglePauseRequested?.Invoke(),
+            isEnabled: canTogglePause);
 
-        _expandMenuItem = new MenuItem { Header = _expanded ? "收起识别详情" : "展开识别详情" };
-        _expandMenuItem.Click += (_, _) =>
-        {
-            SetExpanded(!_expanded);
-            ExpandedChanged?.Invoke(_expanded);
-        };
+        MenuItem openItem = DarkTheme.CreateDarkMenuItem("打开主窗口", () => OpenMainWindowRequested?.Invoke());
+        MenuItem settingsItem = DarkTheme.CreateDarkMenuItem("设置...", () => OpenSettingsRequested?.Invoke());
+        MenuItem hideItem = DarkTheme.CreateDarkMenuItem("隐藏悬浮条", () => HideRequested?.Invoke());
 
-        _privacyMenuItem = new MenuItem { Header = _hideLiveText ? "显示识别明文" : "隐藏识别明文" };
-        _privacyMenuItem.Click += (_, _) =>
-        {
-            _hideLiveText = !_hideLiveText;
-            _privacyMenuItem.Header = _hideLiveText ? "显示识别明文" : "隐藏识别明文";
-            HideLiveTextChanged?.Invoke(_hideLiveText);
-        };
-
-        MenuItem openItem = new() { Header = "打开主窗口" };
-        openItem.Click += (_, _) => OpenMainWindowRequested?.Invoke();
-
-        MenuItem hideItem = new() { Header = "隐藏悬浮条" };
-        hideItem.Click += (_, _) => HideRequested?.Invoke();
-
-        ContextMenu menu = new()
-        {
-            Background = DarkTheme.ElevatedBrush,
-            Foreground = DarkTheme.TextBrush,
-            BorderBrush = DarkTheme.BorderStrongBrush,
-        };
+        ContextMenu menu = DarkTheme.CreateDarkContextMenu();
         menu.Items.Add(openItem);
+        menu.Items.Add(settingsItem);
         menu.Items.Add(_pauseMenuItem);
-        menu.Items.Add(_expandMenuItem);
-        menu.Items.Add(_privacyMenuItem);
-        menu.Items.Add(new Separator());
+        menu.Items.Add(DarkTheme.CreateDarkMenuSeparator());
         menu.Items.Add(hideItem);
         ContextMenu = menu;
 
@@ -282,10 +255,9 @@ internal sealed class MiniHudWindow : Window
     }
 
     public event Action? OpenMainWindowRequested;
+    public event Action? OpenSettingsRequested;
     public event Action? TogglePauseRequested;
     public event Action? HideRequested;
-    public event Action<bool>? ExpandedChanged;
-    public event Action<bool>? HideLiveTextChanged;
     public event Action<double, double>? PositionChanged;
 
     public void UpdateState(LiveTelemetrySnapshot live, bool paused, bool captureText = true)
@@ -464,12 +436,16 @@ internal sealed class MiniHudWindow : Window
     private static string TruncateCompact(string text, int maxLen) =>
         text.Length <= maxLen ? text : text[..maxLen] + "…";
 
-    private void SetExpanded(bool expanded)
+    public void SetExpanded(bool expanded)
     {
         _expanded = expanded;
-        _expandMenuItem.Header = expanded ? "收起识别详情" : "展开识别详情";
         ApplyExpandedLayout();
         (Left, Top) = ClampToVirtualScreen(Left, Top);
+    }
+
+    public void SetHideLiveText(bool hide)
+    {
+        _hideLiveText = hide;
     }
 
     private void ApplyExpandedLayout()

@@ -646,9 +646,10 @@ internal static class Program
         try
         {
             UserConfig def = UserConfig.Load(dir);
-            False("默认关闭悬浮条", def.ShowMiniHud);
+            True("默认开启悬浮条", def.ShowMiniHud);
             True("默认展开悬浮条识别详情", def.MiniHudExpanded);
             True("默认开启 UIA 文本采集", def.CaptureText);
+            False("默认关闭启动自动检查更新", def.AutoCheckUpdates);
             False("默认显示明文", def.HideLiveText);
             True("默认不配置网页练习地址（与外部网页解耦）", def.WebPracticeUrl is null && !def.HasWebPracticeUrl);
             False("默认隐藏托盘网页练习入口", DesktopAppHost.ShouldShowWebPractice(def));
@@ -656,12 +657,13 @@ internal static class Program
 
             UserConfig custom = new()
             {
-                ShowMiniHud = true,
+                ShowMiniHud = false,
                 MiniHudExpanded = false,
                 MiniHudLeft = 320,
                 MiniHudTop = 180,
                 HideLiveText = true,
                 CaptureText = false,
+                AutoCheckUpdates = true,
                 ImeOverride = "  shuangpin/ziranma ",
                 ExtraExclusions = [" bank.exe ", "BANK.exe", "", "wechat.exe"],
                 WebPracticeUrl = "  http://localhost:3000/keytrace  ",
@@ -669,11 +671,12 @@ internal static class Program
             custom.Save(dir);
 
             UserConfig reloaded = UserConfig.Load(dir);
-            True("悬浮条状态往返", reloaded.ShowMiniHud);
+            False("悬浮条状态往返", reloaded.ShowMiniHud);
             False("悬浮条展开状态往返", reloaded.MiniHudExpanded);
             True("坐标往返", Math.Abs((reloaded.MiniHudLeft ?? 0) - 320) < 0.1 && Math.Abs((reloaded.MiniHudTop ?? 0) - 180) < 0.1);
             True("隐私模式往返", reloaded.HideLiveText);
             False("纯键码开关往返", reloaded.CaptureText);
+            True("自动检查更新开关往返", reloaded.AutoCheckUpdates);
             Eq("输入法方案往返并 trim", "shuangpin/ziranma", reloaded.ImeOverride ?? "");
             Eq("排除列表去重与清理空白", "2", reloaded.ExtraExclusions.Count.ToString());
             Eq("网页地址往返并 trim", "http://localhost:3000/keytrace", reloaded.WebPracticeUrl ?? "");
@@ -698,7 +701,7 @@ internal static class Program
             // 损坏的 JSON 应安全回落默认值
             File.WriteAllText(UserConfig.FilePath(dir), "{ not valid json !!!");
             UserConfig broken = UserConfig.Load(dir);
-            False("损坏 JSON 回落默认悬浮条设置", broken.ShowMiniHud);
+            True("损坏 JSON 回落默认悬浮条设置", broken.ShowMiniHud);
             True("损坏 JSON 回落默认展开悬浮条", broken.MiniHudExpanded);
             True("损坏 JSON 回落默认开启文本采集", broken.CaptureText);
             True("损坏 JSON 回落默认无网页地址", broken.WebPracticeUrl is null);

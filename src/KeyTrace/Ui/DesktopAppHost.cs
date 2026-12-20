@@ -32,6 +32,7 @@ internal static class DesktopAppHost
         TrayApplication tray = new(config.ShowMiniHud, showWebPractice);
         MainWindow? mainWindow = null;
         MiniHudWindow? miniHud = null;
+        SettingsDialog? settingsDialog = null;
         bool exiting = false;
         int dashboardBusy = 0;
 
@@ -81,7 +82,7 @@ internal static class DesktopAppHost
             {
                 if (miniHud is null)
                 {
-                    miniHud = CreateMiniHud(config, baseDir, canTogglePause: true, OpenMainWindow, collector.TogglePause, () => SetMiniHudVisible(false));
+                    miniHud = CreateMiniHud(config, baseDir, canTogglePause: true, OpenMainWindow, OpenSettingsDialog, collector.TogglePause, () => SetMiniHudVisible(false));
                 }
 
                 miniHud.UpdateState(telemetry.Snapshot(), collector.IsPaused, config.CaptureText);
@@ -92,6 +93,61 @@ internal static class DesktopAppHost
                 miniHud.Close();
                 miniHud = null;
             }
+
+            settingsDialog?.SyncFromConfig(config);
+        }
+
+        void OpenSettingsDialog()
+        {
+            if (exiting)
+            {
+                return;
+            }
+
+            if (settingsDialog is not null)
+            {
+                settingsDialog.SyncFromConfig(config);
+                if (settingsDialog.WindowState == WindowState.Minimized)
+                {
+                    settingsDialog.WindowState = WindowState.Normal;
+                }
+
+                settingsDialog.Activate();
+                return;
+            }
+
+            settingsDialog = new SettingsDialog(
+                config,
+                onShowMiniHudChanged: visible => SetMiniHudVisible(visible),
+                onMiniHudExpandedChanged: expanded =>
+                {
+                    config.MiniHudExpanded = expanded;
+                    SaveConfigSafe(config, baseDir);
+                    miniHud?.SetExpanded(expanded);
+                    SyncMiniHudVisual();
+                },
+                onHideLiveTextChanged: hide =>
+                {
+                    config.HideLiveText = hide;
+                    SaveConfigSafe(config, baseDir);
+                    miniHud?.SetHideLiveText(hide);
+                    SyncMiniHudVisual();
+                },
+                onAutoCheckUpdatesChanged: enabled =>
+                {
+                    config.AutoCheckUpdates = enabled;
+                    SaveConfigSafe(config, baseDir);
+                },
+                onCaptureTextChanged: enabled =>
+                {
+                    config.CaptureText = enabled;
+                    SaveConfigSafe(config, baseDir);
+                    SyncMiniHudVisual();
+                },
+                onCheckUpdateNow: OpenUpdateDialog);
+            settingsDialog.Closed += (_, _) => settingsDialog = null;
+            settingsDialog.Show();
+            settingsDialog.Activate();
         }
 
         void OpenMainWindow()
@@ -111,7 +167,7 @@ internal static class DesktopAppHost
 
                 mainWindow.TogglePauseRequested += collector.TogglePause;
                 mainWindow.OpenDashboardRequested += OpenDashboardAsync;
-                mainWindow.CheckUpdateRequested += OpenUpdateDialog;
+                mainWindow.OpenSettingsRequested += OpenSettingsDialog;
             }
 
             mainWindow.SetPaused(collector.IsPaused);
@@ -149,6 +205,12 @@ internal static class DesktopAppHost
                 miniHud = null;
             }
 
+            if (settingsDialog is not null)
+            {
+                settingsDialog.Close();
+                settingsDialog = null;
+            }
+
             if (mainWindow is not null)
             {
                 mainWindow.AllowClose = true;
@@ -174,6 +236,7 @@ internal static class DesktopAppHost
 
         tray.OpenWindowRequested += OpenMainWindow;
         tray.OpenDashboardRequested += OpenDashboardAsync;
+        tray.OpenSettingsRequested += OpenSettingsDialog;
         tray.CheckUpdateRequested += OpenUpdateDialog;
         tray.ToggleMiniHudRequested += () => SetMiniHudVisible(!config.ShowMiniHud);
         tray.TogglePauseRequested += collector.TogglePause;
@@ -227,6 +290,37 @@ internal static class DesktopAppHost
         if (showOnStart)
         {
             OpenMainWindow();
+        }
+
+        if (config.AutoCheckUpdates)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(3));
+                    if (exiting)
+                    {
+                        return;
+                    }
+
+                    Updates.UpdateCheckResult check = await Updates.UpdateService.CheckLatestAsync();
+                    if (!exiting && check.HasUpdate)
+                    {
+                        _ = app.Dispatcher.BeginInvoke(() =>
+                        {
+                            if (!exiting)
+                            {
+                                OpenUpdateDialog();
+                            }
+                        });
+                    }
+                }
+                catch
+                {
+                    // 自动检查更新失败静默忽略，不打扰用户
+                }
+            });
         }
 
         hudTimer.Start();
@@ -288,7 +382,7 @@ internal static class DesktopAppHost
             {
                 if (miniHud is null)
                 {
-                    miniHud = CreateMiniHud(config, baseDir, canTogglePause: false, mainWindow.BringToFront, null, () => SetMiniHudVisible(false));
+                    miniHud = CreateMiniHud(config, baseDir, canTogglePause: false, mainWindow.BringToFront, null, null, () => SetMiniHudVisible(false));
                 }
 
                 miniHud.UpdateState(telemetry.Snapshot(), paused: false, config.CaptureText);
@@ -338,6 +432,7 @@ internal static class DesktopAppHost
         string baseDir,
         bool canTogglePause,
         Action openMain,
+        Action? openSettings,
         Action? togglePause,
         Action hideHud)
     {
@@ -348,22 +443,17 @@ internal static class DesktopAppHost
             expandedInitial: config.MiniHudExpanded,
             hideLiveTextInitial: config.HideLiveText);
         hud.OpenMainWindowRequested += openMain;
+        if (openSettings is not null)
+        {
+            hud.OpenSettingsRequested += openSettings;
+        }
+
         if (togglePause is not null)
         {
             hud.TogglePauseRequested += togglePause;
         }
 
         hud.HideRequested += hideHud;
-        hud.ExpandedChanged += expanded =>
-        {
-            config.MiniHudExpanded = expanded;
-            SaveConfigSafe(config, baseDir);
-        };
-        hud.HideLiveTextChanged += hide =>
-        {
-            config.HideLiveText = hide;
-            SaveConfigSafe(config, baseDir);
-        };
         hud.PositionChanged += (left, top) =>
         {
             config.MiniHudLeft = left;

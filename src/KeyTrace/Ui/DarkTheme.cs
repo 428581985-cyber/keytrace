@@ -473,4 +473,93 @@ internal static class DarkTheme
             """;
         return (Style)System.Windows.Markup.XamlReader.Parse(xaml);
     }
+
+    /// <summary>创建纯暗色无左侧白条的自定义 WPF 右键菜单。</summary>
+    public static ContextMenu CreateDarkContextMenu()
+    {
+        const string menuTemplateXaml = """
+            <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                             TargetType="ContextMenu">
+              <Border Background="#1D2024"
+                      BorderBrush="#343A40"
+                      BorderThickness="1"
+                      CornerRadius="8"
+                      Padding="4">
+                <Border.Effect>
+                  <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.55" Color="Black"/>
+                </Border.Effect>
+                <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+              </Border>
+            </ControlTemplate>
+            """;
+
+        ContextMenu menu = new()
+        {
+            HasDropShadow = false,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Template = (ControlTemplate)System.Windows.Markup.XamlReader.Parse(menuTemplateXaml),
+        };
+        return menu;
+    }
+
+    public static MenuItem CreateDarkMenuItem(string header, Action? onClick = null, bool isEnabled = true)
+    {
+        const string itemTemplateXaml = """
+            <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                             TargetType="MenuItem">
+              <Border x:Name="bd"
+                      Background="Transparent"
+                      CornerRadius="5"
+                      Padding="12,7,14,7"
+                      SnapsToDevicePixels="True">
+                <ContentPresenter ContentSource="Header"
+                                  RecognizesAccessKey="True"
+                                  VerticalAlignment="Center"/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsHighlighted" Value="True">
+                  <Setter TargetName="bd" Property="Background" Value="#2C3138"/>
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                  <Setter Property="Opacity" Value="0.45"/>
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+            """;
+
+        MenuItem item = new()
+        {
+            Header = header,
+            IsEnabled = isEnabled,
+            Foreground = TextBrush,
+            FontFamily = UiFont,
+            FontSize = 12.5,
+            Cursor = System.Windows.Input.Cursors.Hand,
+            Template = (ControlTemplate)System.Windows.Markup.XamlReader.Parse(itemTemplateXaml),
+        };
+        if (onClick is not null)
+        {
+            item.Click += (_, _) => onClick();
+        }
+
+        return item;
+    }
+
+    public static Separator CreateDarkMenuSeparator()
+    {
+        const string sepTemplateXaml = """
+            <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                             TargetType="Separator">
+              <Border Height="1" Background="#2E3339" Margin="8,4,8,4"/>
+            </ControlTemplate>
+            """;
+
+        return new Separator
+        {
+            Template = (ControlTemplate)System.Windows.Markup.XamlReader.Parse(sepTemplateXaml),
+        };
+    }
 }

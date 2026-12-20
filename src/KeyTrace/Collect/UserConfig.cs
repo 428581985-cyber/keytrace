@@ -18,12 +18,13 @@ internal sealed class UserConfig
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    public bool ShowMiniHud { get; set; }
+    public bool ShowMiniHud { get; set; } = true;
     public bool MiniHudExpanded { get; set; } = true;
     public double? MiniHudLeft { get; set; }
     public double? MiniHudTop { get; set; }
     public bool HideLiveText { get; set; }
     public bool CaptureText { get; set; } = true;
+    public bool AutoCheckUpdates { get; set; }
     public string? ImeOverride { get; set; }
     public List<string> ExtraExclusions { get; set; } = [];
     public string? WebPracticeUrl { get; set; }
@@ -84,6 +85,7 @@ internal sealed class UserConfig
         MiniHudTop = MiniHudTop,
         HideLiveText = HideLiveText,
         CaptureText = CaptureText,
+        AutoCheckUpdates = AutoCheckUpdates,
         ImeOverride = ImeOverride,
         ExtraExclusions = [.. ExtraExclusions],
         WebPracticeUrl = WebPracticeUrl,

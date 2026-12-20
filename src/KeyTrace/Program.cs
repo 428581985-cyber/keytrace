@@ -221,7 +221,7 @@ internal static class Program
             writer,
             config,
             baseDir,
-            showOnStart: HasFlag(args, "--show"));
+            showOnStart: !HasFlag(args, "--silent") && !HasFlag(args, "--background"));
     }
 
     /// <summary>打开独立桌面窗口：优先唤醒已有常驻端；已有不可唤醒的后台端时回落为实时只读视图。</summary>

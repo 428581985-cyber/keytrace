@@ -37,10 +37,14 @@ internal static class UpdateService
     private const string LatestReleaseApiUrl = "https://api.github.com/repos/428581985-cyber/keytrace/releases/latest";
 
     internal const string BuiltInChangelog =
+        "v0.2.1\r\n" +
+        "- 启动即自动弹出主窗口，并默认开启桌面迷你悬浮条（开机自启仍保持静默）。\r\n" +
+        "- 新增独立暗色「设置」页面，统一收纳悬浮条开关、识别详情、隐私明文、文本采集与启动自动检查更新。\r\n" +
+        "- 重绘悬浮条右键菜单为纯暗色无白边模板，精简为快捷操作。\r\n\r\n" +
+        "v0.2.0\r\n" +
+        "- 发布单文件免解压 KeyTrace-win-x64.exe 与手动「检查更新」/ 一键自更新。\r\n\r\n" +
         "v0.1.0\r\n" +
-        "- 100% 本地离线全局按键统计、中英文/双拼错词归因与迷你悬浮状态条。\r\n" +
-        "- 悬浮条分词防截断与错词末尾标点清理，跨应用切换自动隔离上下文。\r\n" +
-        "- 新增手动「检查更新」、更新日志查看与一键校验更新（保留全部本地数据）。";
+        "- 100% 本地离线全局按键统计、中英文/双拼错词归因与迷你悬浮状态条。";
 
     public static string GetCurrentVersion()
     {

@@ -12,6 +12,7 @@ internal sealed class TrayApplication : IDisposable
 {
     internal const string OpenDashboardMenuText = "查看统计看板";
     internal const string OpenWebPracticeMenuText = "打开网页练习";
+    internal const string OpenSettingsMenuText = "设置...";
     internal const string CheckUpdateMenuText = "检查更新与日志";
 
     private const string AppName = "KeyTrace";
@@ -51,6 +52,7 @@ internal sealed class TrayApplication : IDisposable
             showWebPractice,
             onOpenDashboard: () => OpenDashboardRequested?.Invoke(),
             onOpenWebPractice: () => OpenWebPracticeRequested?.Invoke(),
+            onOpenSettings: () => OpenSettingsRequested?.Invoke(),
             onCheckUpdate: () => CheckUpdateRequested?.Invoke(),
             onExit: () => ExitRequested?.Invoke());
 
@@ -81,7 +83,8 @@ internal sealed class TrayApplication : IDisposable
         Action onOpenDashboard,
         Action onOpenWebPractice,
         Action onExit,
-        Action? onCheckUpdate = null)
+        Action? onCheckUpdate = null,
+        Action? onOpenSettings = null)
     {
         ContextMenuStrip menu = new();
         menu.Items.Add(statusItem);
@@ -95,6 +98,11 @@ internal sealed class TrayApplication : IDisposable
             menu.Items.Add(new ToolStripMenuItem(OpenWebPracticeMenuText, null, (_, _) => onOpenWebPractice()));
         }
 
+        if (onOpenSettings is not null)
+        {
+            menu.Items.Add(new ToolStripMenuItem(OpenSettingsMenuText, null, (_, _) => onOpenSettings()));
+        }
+
         menu.Items.Add(new ToolStripMenuItem(CheckUpdateMenuText, null, (_, _) => onCheckUpdate?.Invoke()));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new ToolStripMenuItem("退出", null, (_, _) => onExit()));
@@ -106,6 +114,7 @@ internal sealed class TrayApplication : IDisposable
     public event Action? ToggleMiniHudRequested;
     public event Action? TogglePauseRequested;
     public event Action? OpenWebPracticeRequested;
+    public event Action? OpenSettingsRequested;
     public event Action? CheckUpdateRequested;
     public event Action? ExitRequested;
 
