@@ -20,7 +20,6 @@ internal sealed class TaskbarHudWindow : Window
 
     private static readonly SolidColorBrush IdleBgBrush = CreateFrozenBrush(0x01, 0x00, 0x00, 0x00);
     private static readonly SolidColorBrush HoverBgBrush = CreateFrozenBrush(0xCC, 0x1E, 0x22, 0x28);
-    private static readonly SolidColorBrush AlertBgBrush = CreateFrozenBrush(0xD8, 0x24, 0x1C, 0x1E);
 
     private readonly Border _shell;
     private readonly Ellipse _statusDot;
@@ -35,7 +34,6 @@ internal sealed class TaskbarHudWindow : Window
     private Point _dragStartScreen;
     private double _dragStartOffsetX;
     private bool _isHover;
-    private bool _isAlert;
     private long _lastPositionTick;
 
     public TaskbarHudWindow(double savedOffsetX, bool canTogglePause)
@@ -164,7 +162,6 @@ internal sealed class TaskbarHudWindow : Window
         string countLabel = string.Create(CultureInfo.InvariantCulture, $"{live.TodayKeystrokes:N0} 键");
 
         LiveHudInsight? insight = live.HudInsight;
-        _isAlert = false;
 
         if (paused)
         {
@@ -177,7 +174,6 @@ internal sealed class TaskbarHudWindow : Window
         }
         else if (insight is { Kind: HudVerdictKind.KeyTypo })
         {
-            _isAlert = true;
             _statusDot.Fill = DarkTheme.RedBrush;
             _primaryText.Text = FormatCompactTypo(insight, live.LastCorrectionCompact);
             _primaryText.Foreground = DarkTheme.RedBrush;
@@ -195,7 +191,6 @@ internal sealed class TaskbarHudWindow : Window
         }
         else if (insight is { Kind: HudVerdictKind.SelectionError })
         {
-            _isAlert = true;
             _statusDot.Fill = DarkTheme.AmberBrush;
             _primaryText.Text = "选字错";
             _primaryText.Foreground = DarkTheme.AmberBrush;
@@ -249,12 +244,7 @@ internal sealed class TaskbarHudWindow : Window
 
     private void UpdateShellVisual()
     {
-        if (_isAlert)
-        {
-            _shell.Background = AlertBgBrush;
-            _shell.BorderBrush = DarkTheme.BorderStrongBrush;
-        }
-        else if (_isHover || _dragging)
+        if (_isHover || _dragging)
         {
             _shell.Background = HoverBgBrush;
             _shell.BorderBrush = DarkTheme.BorderBrush;

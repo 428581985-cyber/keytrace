@@ -62,6 +62,25 @@ jobs:
         run: |
           & ./scripts/package-release.ps1 -Version $env:RELEASE_VERSION -Runtime win-x64
 
+      - name: Build and checksum desktop installer
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          if (!$iscc) {
+            $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+            if (!(Test-Path $iscc)) {
+              choco install innosetup -y
+              if ($LASTEXITCODE) { throw 'Inno Setup installation failed' }
+            }
+          }
+          & $iscc "/DReleaseVersion=$env:RELEASE_VERSION" scripts/installer/keytrace.iss
+          if ($LASTEXITCODE) { throw 'Installer compilation failed' }
+          $name = "KeyTrace-Setup-$env:RELEASE_VERSION-win-x64.exe"
+          $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          Add-Content dist/SHA256SUMS.txt "$hash  $name" -Encoding utf8
+
       - name: Smoke-test standalone release zip
         shell: pwsh
         env:
@@ -136,8 +155,9 @@ jobs:
 
             ## 下载 / Downloads
 
-            - **推荐直接运行（单文件免解压）**：`KeyTrace-${{ steps.meta.outputs.version }}-win-x64.exe` — 下载后双击直接运行（首次运行若触发 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」即可）。
-            - **便携压缩包（含开机自启脚本）**：`KeyTrace-${{ steps.meta.outputs.version }}-win-x64.zip` — 同时供桌面端「检查更新」自动更新使用。
+            - **推荐安装包**：`KeyTrace-Setup-${{ steps.meta.outputs.version }}-win-x64.exe`
+            - **直接运行（单文件免解压）**：`KeyTrace-${{ steps.meta.outputs.version }}-win-x64.exe` — 下载后双击直接运行（首次运行若触发 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」即可）。
+            - **便携压缩包（含开机自启脚本）**：`KeyTrace-${{ steps.meta.outputs.version }}-win-x64.zip`
           files: |
             dist/KeyTrace-*.exe
             dist/KeyTrace-*.zip

@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Threading;
 using KeyTrace.Analysis;
 using KeyTrace.Collect;
+using KeyTrace.Bridge;
 
 namespace KeyTrace.Ui;
 
@@ -27,6 +28,8 @@ internal static class DesktopAppHost
 
         LiveTelemetry telemetry = new();
         collector.EventRecorded += telemetry.Observe;
+        using LocalBridgeServer bridge = new(baseDir, () => collector.IsPaused, () => telemetry.Snapshot().LastEventTs);
+        bridge.Start();
 
         bool initialCaptureText = config.CaptureText;
         bool initialEnableHotkey = config.EnableGlobalHotkey;
@@ -48,19 +51,7 @@ internal static class DesktopAppHost
         DispatcherTimer hudTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
         long lastTrayTick = 0;
 
-        void OpenPracticePage()
-        {
-            string url = !string.IsNullOrWhiteSpace(config.WebPracticeUrl)
-                ? config.WebPracticeUrl!
-                : "https://app.keytrace.me/";
-
-            if (TryStartBundledSuiteWebIfNeeded(url))
-            {
-                return;
-            }
-
-            OpenUrl(url, tray.Notify);
-        }
+        void OpenPracticePage() => OpenUrl(PracticeUrl(config), tray.Notify);
 
         void SyncMiniHudVisual()
         {
@@ -324,6 +315,7 @@ internal static class DesktopAppHost
             }
 
             exiting = true;
+            bridge.Dispose();
             hudTimer.Stop();
 
             if (miniHud is not null)
@@ -372,16 +364,7 @@ internal static class DesktopAppHost
         tray.CheckUpdateRequested += OpenUpdateDialog;
         tray.ToggleMiniHudRequested += () => SetHudMode(config.HudMode == "hidden" ? "floating" : "hidden");
         tray.TogglePauseRequested += collector.TogglePause;
-        if (showWebPractice)
-        {
-            tray.OpenWebPracticeRequested += () =>
-            {
-                if (!string.IsNullOrWhiteSpace(config.WebPracticeUrl))
-                {
-                    OpenUrl(config.WebPracticeUrl, tray.Notify);
-                }
-            };
-        }
+        tray.OpenWebPracticeRequested += OpenPracticePage;
 
         tray.ExitRequested += () =>
         {
@@ -485,6 +468,7 @@ internal static class DesktopAppHost
         {
             AllowClose = true,
         };
+        mainWindow.OpenPracticeRequested += () => OpenUrl(PracticeUrl(config), notify: null);
 
         DispatcherTimer hudTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
 
@@ -497,7 +481,7 @@ internal static class DesktopAppHost
             {
                 if (miniHud is null)
                 {
-                    miniHud = CreateMiniHud(config, baseDir, canTogglePause: false, () => OpenUrl(config.WebPracticeUrl ?? "https://app.keytrace.me/", notify: null), mainWindow.BringToFront, null, null, () => SetMiniHudVisible(false));
+                    miniHud = CreateMiniHud(config, baseDir, canTogglePause: false, () => OpenUrl(PracticeUrl(config), notify: null), mainWindow.BringToFront, null, null, () => SetMiniHudVisible(false));
                 }
 
                 miniHud.UpdateState(telemetry.Snapshot(), paused: false, config.CaptureText);
@@ -626,63 +610,18 @@ internal static class DesktopAppHost
         }
     }
 
-    internal static bool ShouldShowWebPractice(UserConfig config) => config.HasWebPracticeUrl;
+    internal static bool ShouldShowWebPractice(UserConfig config) => true;
 
-    private static bool TryStartBundledSuiteWebIfNeeded(string url)
+    internal static string PracticeUrl(UserConfig config)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) ||
-            (!uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) && uri.Host != "127.0.0.1"))
+        string? url = config.WebPracticeUrl?.Trim();
+        if (string.IsNullOrEmpty(url) ||
+            (Uri.TryCreate(url.Contains("://") ? url : "http://" + url, UriKind.Absolute, out Uri? uri)
+             && uri.Host is "localhost" or "127.0.0.1" && uri.Port == 18300))
         {
-            return false;
+            return "https://app.keytrace.me/";
         }
-
-        int port = uri.Port > 0 ? uri.Port : 80;
-        try
-        {
-            using System.Net.Sockets.TcpClient probe = new();
-            if (probe.ConnectAsync("127.0.0.1", port).Wait(250) && probe.Connected)
-            {
-                return false; // 本地服务已在运行，直接打开浏览器即可
-            }
-        }
-        catch
-        {
-            // 未监听，继续尝试拉起套件自带网页服务
-        }
-
-        string? exeDir = System.IO.Path.GetDirectoryName(Environment.ProcessPath);
-        if (string.IsNullOrWhiteSpace(exeDir))
-        {
-            return false;
-        }
-
-        string? suiteDir = System.IO.Path.GetDirectoryName(exeDir);
-        if (string.IsNullOrWhiteSpace(suiteDir))
-        {
-            return false;
-        }
-
-        string webBat = System.IO.Path.Combine(suiteDir, "Start-Web-Only.bat");
-        if (!System.IO.File.Exists(webBat))
-        {
-            return false;
-        }
-
-        try
-        {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = webBat,
-                WorkingDirectory = suiteDir,
-                UseShellExecute = true,
-                WindowStyle = ProcessWindowStyle.Minimized,
-            });
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
+        return url;
     }
 
     private static void OpenUrl(string url, Action<string>? notify)

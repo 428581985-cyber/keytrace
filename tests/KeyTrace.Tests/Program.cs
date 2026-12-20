@@ -1,6 +1,10 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.IO.Compression;
+using System.Net.Http;
+using System.Text.Json;
+using KeyTrace.Bridge;
 using KeyTrace.Analysis;
 using KeyTrace.Collect;
 using KeyTrace.Control;
@@ -45,6 +49,7 @@ internal static class Program
         ImeConfigTests();
         CollectorFilterTests();
         UpdateServiceTests();
+        Task.Run(BridgeTests).GetAwaiter().GetResult();
 
         Console.WriteLine();
         Console.WriteLine($"通过 {_passed}，失败 {_failed}");
@@ -641,7 +646,7 @@ internal static class Program
             True("默认开启启动自动检查更新", def.AutoCheckUpdates);
             False("默认显示明文", def.HideLiveText);
             True("默认不配置网页练习地址（与外部网页解耦）", def.WebPracticeUrl is null && !def.HasWebPracticeUrl);
-            False("默认隐藏托盘网页练习入口", DesktopAppHost.ShouldShowWebPractice(def));
+            True("默认显示托盘网页练习入口", DesktopAppHost.ShouldShowWebPractice(def));
             True("默认自定义排除为空", def.ExtraExclusions.Count == 0);
 
             UserConfig custom = new()
@@ -1367,6 +1372,93 @@ internal static class Program
         Fail($"{name}：期望 \"{expected}\"，实际 \"{actual}\"");
     }
 
+    private sealed class InMemoryBridge(LocalBridgeServer server) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            string origin = request.Headers.TryGetValues("Origin", out var values) ? values.Single() : "";
+            return Task.FromResult(server.Handle(request.Method.Method, request.RequestUri!.PathAndQuery, origin));
+        }
+    }
+
+    private static async Task BridgeTests()
+    {
+        Section("LocalBridgeServer");
+        foreach (string? url in new[] { null, "http://localhost:18300/", "http://127.0.0.1:18300/practice" })
+        {
+            Eq("Practice default", "https://app.keytrace.me/", DesktopAppHost.PracticeUrl(new UserConfig { WebPracticeUrl = url }));
+        }
+        const string custom = "http://localhost:3000/";
+        Eq("Practice override", custom, DesktopAppHost.PracticeUrl(new UserConfig { WebPracticeUrl = custom }));
+
+        string root = Directory.CreateTempSubdirectory("keytrace-bridge-").FullName;
+        try
+        {
+            string events = Directory.CreateDirectory(Path.Combine(root, "events")).FullName;
+            string today = DateTime.Now.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            string file = Path.Combine(events, today + ".jsonl");
+            File.WriteAllText(file, "{}\n");
+            using FileStream writer = new(file, FileMode.Append, FileAccess.Write, FileShare.Read);
+            File.WriteAllText(file + ".gz", "duplicate");
+            File.WriteAllText(Path.Combine(events, "other.jsonl"), "ignored");
+            using (var gzip = new GZipStream(File.Create(Path.Combine(events, "2000-01-01.jsonl.gz")), CompressionMode.Compress))
+            {
+                gzip.Write("archive\n"u8);
+            }
+
+            using LocalBridgeServer server = new(root, () => true, () => 123L);
+            server.Start();
+            // Restricted Windows environments can deny HTTP.sys session creation (ERROR_INVALID_HANDLE).
+            bool inMemory = server.BindError == 6;
+            if (inMemory)
+            {
+                Console.WriteLine("HTTP.sys unavailable (6), exercising bridge handler in memory");
+                True("Bind failure leaves bridge stopped", !server.IsRunning && server.Port is null);
+            }
+            else
+            {
+                True("Bridge started", server.IsRunning && server.Port is >= 18321 and <= 18325);
+                if (!server.IsRunning) return;
+            }
+            using HttpClient client = new(inMemory ? new InMemoryBridge(server) : new HttpClientHandler { UseProxy = false })
+            {
+                BaseAddress = new Uri($"http://127.0.0.1:{server.Port ?? 18321}/v1/")
+            };
+            using var health = JsonDocument.Parse(await client.GetStringAsync("health"));
+            var h = health.RootElement;
+            True("Bridge health", h.GetProperty("ok").GetBoolean() && h.GetProperty("paused").GetBoolean()
+                && !h.GetProperty("active").GetBoolean() && h.GetProperty("lastEventTs").GetInt64() == 123
+                && h.GetProperty("todayBytes").GetInt64() == 3 && h.GetProperty("daysAvailable").GetInt32() == 2
+                && h.GetProperty("port").ToString() == server.Port.ToString() && h.GetProperty("version").GetString() == UpdateService.GetDesktopVersion());
+            using var listing = JsonDocument.Parse(await client.GetStringAsync("days"));
+            var days = listing.RootElement.GetProperty("days");
+            True("Sorted and deduplicated days", days.GetArrayLength() == 2 && days[0].GetProperty("gzip").GetBoolean()
+                && days[1].GetProperty("date").GetString() == today && days[1].GetProperty("size").GetInt64() == 3);
+            Eq("Read active file", "{}\n", await client.GetStringAsync("day/" + today));
+            Eq("Read archive", "archive\n", await client.GetStringAsync("day/2000-01-01"));
+            using var options = new HttpRequestMessage(HttpMethod.Options, "health");
+            options.Headers.Add("Origin", "https://app.keytrace.me");
+            using var preflight = await client.SendAsync(options);
+            True("OPTIONS", (int)preflight.StatusCode == 204);
+            Eq("CORS", "https://app.keytrace.me", preflight.Headers.GetValues("Access-Control-Allow-Origin").Single());
+            Eq("PNA", "true", preflight.Headers.GetValues("Access-Control-Allow-Private-Network").Single());
+            foreach (string invalid in new[] { "bad-date", "2026-1-02", "..%2Fsecret", today + "/extra" })
+            {
+                using var error = await client.GetAsync("day/" + invalid);
+                True("Invalid day " + invalid, (int)error.StatusCode == 400);
+                False("No wildcard CORS for untrusted origin", error.Headers.Contains("Access-Control-Allow-Origin"));
+            }
+            using var missing = await client.GetAsync("day/1999-01-01");
+            True("Missing day", (int)missing.StatusCode == 404);
+            server.Dispose();
+            False("Bridge stopped", server.IsRunning);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static void UpdateServiceTests()
     {
         Section("UpdateService");
@@ -1391,6 +1483,19 @@ internal static class Program
         Eq("解析 tag_name", "v0.2.0", info?.TagName ?? "");
         Eq("解析 zip 资源名", "keytrace-v0.2.0-win-x64.zip", info?.ZipAssetName ?? "");
         True("解析 SHA256SUMS 链接", (info?.ChecksumsUrl ?? "").EndsWith("SHA256SUMS.txt", StringComparison.Ordinal));
+
+        True("ZIP fallback", info?.IsInstaller == false);
+        string installer = """
+            { "name": "KeyTrace-Setup-v0.2.0-win-x64.exe", "browser_download_url": "https://example.com/setup.exe" }
+            """;
+        const string zip = """
+            { "name": "KeyTrace-v0.2.0-win-x64.zip", "browser_download_url": "https://example.com/archive.zip" }
+            """;
+        foreach (string assets in new[] { installer + "," + zip, zip + "," + installer })
+        {
+            var parsed = UpdateService.ParseReleaseJson($$"""{"tag_name":"v0.2.0","assets":[{{assets}}]}""");
+            True("Installer preferred", parsed?.IsInstaller == true && parsed.ZipDownloadUrl == "https://example.com/setup.exe");
+        }
 
         string sums = "deadbeef0123  keytrace-v0.2.0-win-x64.zip\ncafebabe  other.zip\n";
         Eq("解析对应资源 SHA256", "deadbeef0123", UpdateService.ParseSha256ForAsset(sums, "keytrace-v0.2.0-win-x64.zip") ?? "");
