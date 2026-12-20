@@ -44,7 +44,7 @@ internal sealed class TaskbarHudWindow : Window
 
         SizeToContent = SizeToContent.Width;
         Height = BarHeight;
-        MinWidth = 116;
+        MinWidth = 64;
         MaxWidth = 260;
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
@@ -97,6 +97,7 @@ internal sealed class TaskbarHudWindow : Window
         StackPanel row = new()
         {
             Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
         };
         row.Children.Add(_statusDot);
@@ -123,6 +124,7 @@ internal sealed class TaskbarHudWindow : Window
             isEnabled: canTogglePause);
 
         ContextMenu menu = DarkTheme.CreateDarkContextMenu();
+        menu.Items.Add(DarkTheme.CreateDarkMenuItem("打开练习页面", () => OpenPracticeRequested?.Invoke()));
         menu.Items.Add(DarkTheme.CreateDarkMenuItem("打开主窗口", () => OpenMainWindowRequested?.Invoke()));
         menu.Items.Add(DarkTheme.CreateDarkMenuItem("切换为桌面悬浮条", () => SwitchToFloatingRequested?.Invoke()));
         menu.Items.Add(DarkTheme.CreateDarkMenuItem("设置...", () => OpenSettingsRequested?.Invoke()));
@@ -147,6 +149,7 @@ internal sealed class TaskbarHudWindow : Window
         SizeChanged += (_, _) => SyncTaskbarPosition(force: true);
     }
 
+    public event Action? OpenPracticeRequested;
     public event Action? OpenMainWindowRequested;
     public event Action? SwitchToFloatingRequested;
     public event Action? OpenSettingsRequested;

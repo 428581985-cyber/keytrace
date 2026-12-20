@@ -27,7 +27,9 @@ internal sealed class UserConfig
     public double? MiniHudTop { get; set; }
     public bool HideLiveText { get; set; }
     public bool CaptureText { get; set; } = true;
-    public bool AutoCheckUpdates { get; set; }
+    public bool AutoCheckUpdates { get; set; } = true;
+    public string? IgnoredUpdateVersion { get; set; }
+    public bool AutoStartInitialized { get; set; }
     public bool StartSilentOnBoot { get; set; } = true;
     public bool EnableGlobalHotkey { get; set; } = true;
     public string? ImeOverride { get; set; }
@@ -93,6 +95,8 @@ internal sealed class UserConfig
         HideLiveText = HideLiveText,
         CaptureText = CaptureText,
         AutoCheckUpdates = AutoCheckUpdates,
+        IgnoredUpdateVersion = IgnoredUpdateVersion,
+        AutoStartInitialized = AutoStartInitialized,
         StartSilentOnBoot = StartSilentOnBoot,
         EnableGlobalHotkey = EnableGlobalHotkey,
         ImeOverride = ImeOverride,
@@ -107,6 +111,15 @@ internal sealed class UserConfig
             .Where(s => !string.IsNullOrWhiteSpace(s))
             .Select(s => s.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)];
+
+        if (string.IsNullOrWhiteSpace(IgnoredUpdateVersion))
+        {
+            IgnoredUpdateVersion = null;
+        }
+        else
+        {
+            IgnoredUpdateVersion = IgnoredUpdateVersion.Trim();
+        }
 
         if (string.IsNullOrWhiteSpace(WebPracticeUrl))
         {

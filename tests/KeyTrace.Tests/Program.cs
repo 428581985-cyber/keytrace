@@ -637,7 +637,7 @@ internal static class Program
             True("默认开启 UIA 文本采集", def.CaptureText);
             True("默认开机静默启动", def.StartSilentOnBoot);
             True("默认启用全局热键", def.EnableGlobalHotkey);
-            False("默认关闭启动自动检查更新", def.AutoCheckUpdates);
+            True("默认开启启动自动检查更新", def.AutoCheckUpdates);
             False("默认显示明文", def.HideLiveText);
             True("默认不配置网页练习地址（与外部网页解耦）", def.WebPracticeUrl is null && !def.HasWebPracticeUrl);
             False("默认隐藏托盘网页练习入口", DesktopAppHost.ShouldShowWebPractice(def));

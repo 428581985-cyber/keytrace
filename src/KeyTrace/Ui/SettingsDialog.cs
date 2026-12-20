@@ -299,31 +299,102 @@ internal sealed class SettingsDialog : Window
         // ---------- Tab 3: 版本与更新 ----------
         _autoUpdateCheck = new CheckBox
         {
-            Content = "启动时自动检查新版本",
+            Content = "每天自动检查新版本",
             IsChecked = config.AutoCheckUpdates,
-            Margin = new Thickness(0, 0, 0, 14),
+            Margin = new Thickness(0, 0, 0, 12),
         };
         WireCheck(_autoUpdateCheck, onAutoCheckUpdatesChanged);
 
-        Button checkNowBtn = DarkTheme.CreateButton("立即检查更新", primary: false, compact: true);
-        checkNowBtn.Padding = new Thickness(12, 5, 12, 5);
-        checkNowBtn.HorizontalAlignment = HorizontalAlignment.Left;
-        checkNowBtn.Click += (_, _) => onCheckUpdateNow();
-
-        TextBlock versionDetail = new()
+        TextBlock updateStatusText = new()
         {
-            Text = $"当前安装版本  {UpdateService.GetCurrentVersion()}",
-            FontFamily = DarkTheme.MonoFont,
+            Text = $"当前版本  {UpdateService.GetCurrentVersion()}",
+            FontFamily = DarkTheme.UiFont,
             FontSize = 12,
             Foreground = DarkTheme.DimBrush,
-            Margin = new Thickness(0, 14, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 0, 0),
+            TextWrapping = TextWrapping.Wrap,
+        };
+
+        StackPanel changelogPanel = new() { Margin = new Thickness(2) };
+        UpdateDialog.RenderChangelog(changelogPanel, remoteTag: null, remoteBody: null);
+
+        Button checkNowBtn = DarkTheme.CreateButton("立即检查更新", primary: false, compact: true);
+        checkNowBtn.Padding = new Thickness(12, 5, 12, 5);
+        checkNowBtn.Click += async (_, _) =>
+        {
+            checkNowBtn.IsEnabled = false;
+            updateStatusText.Text = "正在检查最新版本…";
+            updateStatusText.Foreground = DarkTheme.DimBrush;
+            try
+            {
+                UpdateCheckResult res = await UpdateService.CheckLatestAsync();
+                if (res.ErrorMessage is not null)
+                {
+                    updateStatusText.Text = res.ErrorMessage;
+                    updateStatusText.Foreground = DarkTheme.AmberBrush;
+                }
+                else if (res.HasUpdate && res.Latest is not null)
+                {
+                    updateStatusText.Text = $"发现新版本 {res.Latest.TagName}";
+                    updateStatusText.Foreground = DarkTheme.GreenBrush;
+                    UpdateDialog.RenderChangelog(changelogPanel, res.Latest.TagName, res.Latest.Body);
+                    onCheckUpdateNow();
+                }
+                else
+                {
+                    updateStatusText.Text = $"当前已是最新版本 {res.CurrentVersion}";
+                    updateStatusText.Foreground = DarkTheme.GreenBrush;
+                    if (res.Latest is not null)
+                    {
+                        UpdateDialog.RenderChangelog(changelogPanel, res.Latest.TagName, res.Latest.Body);
+                    }
+                }
+            }
+            catch
+            {
+                updateStatusText.Text = "检查更新失败，请稍后重试";
+                updateStatusText.Foreground = DarkTheme.AmberBrush;
+            }
+            finally
+            {
+                checkNowBtn.IsEnabled = true;
+            }
+        };
+
+        DockPanel checkRow = new();
+        DockPanel.SetDock(checkNowBtn, Dock.Left);
+        checkRow.Children.Add(checkNowBtn);
+        checkRow.Children.Add(updateStatusText);
+
+        ScrollViewer changelogScroll = new()
+        {
+            MaxHeight = 165,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Focusable = false,
+            Content = changelogPanel,
         };
 
         StackPanel updatePanel = new();
         updatePanel.Children.Add(SectionTitle("版本与更新"));
-        updatePanel.Children.Add(DarkTheme.CreateCard(
-            BuildStack(_autoUpdateCheck, checkNowBtn, versionDetail),
-            new Thickness(16, 14, 16, 14)));
+        Border updateCtrlCard = DarkTheme.CreateCard(
+            BuildStack(_autoUpdateCheck, checkRow),
+            new Thickness(16, 12, 16, 12));
+        updateCtrlCard.Margin = new Thickness(0, 0, 0, 10);
+        updatePanel.Children.Add(updateCtrlCard);
+
+        StackPanel logCardBody = new();
+        logCardBody.Children.Add(new TextBlock
+        {
+            Text = "更新日志",
+            FontSize = 12.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = DarkTheme.TextBrush,
+            Margin = new Thickness(0, 0, 0, 8),
+        });
+        logCardBody.Children.Add(changelogScroll);
+        updatePanel.Children.Add(DarkTheme.CreateCard(logCardBody, new Thickness(16, 12, 10, 12)));
 
         // ---------- Left Navigation ----------
         _tabPanels = [generalPanel, displayPanel, privacyPanel, updatePanel];

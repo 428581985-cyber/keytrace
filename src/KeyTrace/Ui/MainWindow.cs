@@ -27,6 +27,7 @@ internal sealed class MainWindow : Window
 
     private readonly Ellipse _statusDot;
     private readonly TextBlock _statusText;
+    private readonly Button _practiceBtn;
     private readonly Button _settingsBtn;
     private readonly Button _actionBtn;
     private readonly TextBlock _dateText;
@@ -77,6 +78,12 @@ internal sealed class MainWindow : Window
 
         _statusDot = new Ellipse { Width = 7, Height = 7, VerticalAlignment = VerticalAlignment.Center };
         _statusText = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(5, 0, 0, 0) };
+
+        _practiceBtn = DarkTheme.CreateButton("开始练习", primary: true, compact: true);
+        _practiceBtn.Padding = new Thickness(10, 4, 10, 4);
+        _practiceBtn.Margin = new Thickness(0, 0, 6, 0);
+        _practiceBtn.ToolTip = "在浏览器中打开打字练习页面";
+        _practiceBtn.Click += (_, _) => OpenPracticeRequested?.Invoke();
 
         _settingsBtn = DarkTheme.CreateButton("设置", primary: false, compact: true);
         _settingsBtn.Padding = new Thickness(10, 4, 10, 4);
@@ -169,6 +176,7 @@ internal sealed class MainWindow : Window
     public bool AllowClose { get; set; }
 
     public event Action? TogglePauseRequested;
+    public event Action? OpenPracticeRequested;
     public event Action? OpenSettingsRequested;
 
     public void BringToFront()
@@ -292,6 +300,7 @@ internal sealed class MainWindow : Window
         header.Children.Add(leftBrand);
 
         StackPanel rightActions = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        rightActions.Children.Add(_practiceBtn);
         rightActions.Children.Add(_settingsBtn);
         rightActions.Children.Add(_actionBtn);
         DockPanel.SetDock(rightActions, Dock.Right);

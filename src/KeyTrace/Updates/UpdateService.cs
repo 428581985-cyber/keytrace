@@ -37,6 +37,11 @@ internal static class UpdateService
     private const string LatestReleaseApiUrl = "https://api.github.com/repos/428581985-cyber/keytrace/releases/latest";
 
     internal const string BuiltInChangelog =
+        "v0.2.3\r\n" +
+        "- 默认开启开机自动启动与每天自动检查更新（启动 1 分钟后检查一次，此后每 24 小时检查一次）。\r\n" +
+        "- 设置页内「立即检查更新」原地展示状态与富文本更新日志，无更新不弹窗；有更新弹窗新增「下载并更新」与「不再提示此版本」。\r\n" +
+        "- 主窗口新增「开始练习」按钮，悬浮条与任务栏右键菜单新增「打开练习页面」，支持自动拉起套件本地服务。\r\n" +
+        "- 优化任务栏状态条紧凑留白与对齐。\r\n\r\n" +
         "v0.2.2\r\n" +
         "- 新增「嵌入任务栏」极简单行状态模式，红/黄/绿点直连错键与录制状态，全屏自动隐身。\r\n" +
         "- 升级为 4 板块设置页（常规与启动 / 状态显示 / 录制与隐私 / 版本与更新），新增开机自动启动、自定义排除应用、打开数据目录、重置显示位置与「立即重启」。\r\n" +

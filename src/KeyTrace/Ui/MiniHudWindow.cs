@@ -234,11 +234,13 @@ internal sealed class MiniHudWindow : Window
             () => TogglePauseRequested?.Invoke(),
             isEnabled: canTogglePause);
 
+        MenuItem practiceItem = DarkTheme.CreateDarkMenuItem("打开练习页面", () => OpenPracticeRequested?.Invoke());
         MenuItem openItem = DarkTheme.CreateDarkMenuItem("打开主窗口", () => OpenMainWindowRequested?.Invoke());
         MenuItem settingsItem = DarkTheme.CreateDarkMenuItem("设置...", () => OpenSettingsRequested?.Invoke());
         MenuItem hideItem = DarkTheme.CreateDarkMenuItem("隐藏悬浮条", () => HideRequested?.Invoke());
 
         ContextMenu menu = DarkTheme.CreateDarkContextMenu();
+        menu.Items.Add(practiceItem);
         menu.Items.Add(openItem);
         menu.Items.Add(settingsItem);
         menu.Items.Add(_pauseMenuItem);
@@ -254,6 +256,7 @@ internal sealed class MiniHudWindow : Window
         MouseLeftButtonUp += OnMouseUp;
     }
 
+    public event Action? OpenPracticeRequested;
     public event Action? OpenMainWindowRequested;
     public event Action? OpenSettingsRequested;
     public event Action? TogglePauseRequested;

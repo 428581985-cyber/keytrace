@@ -30,6 +30,13 @@ internal static class DesktopAppHost
 
         bool initialCaptureText = config.CaptureText;
         bool initialEnableHotkey = config.EnableGlobalHotkey;
+        if (!config.AutoStartInitialized)
+        {
+            Control.StartupManager.SetEnabled(true, config.StartSilentOnBoot);
+            config.AutoStartInitialized = true;
+            SaveConfigSafe(config, baseDir);
+        }
+
         bool showWebPractice = ShouldShowWebPractice(config);
         TrayApplication tray = new(config.HudMode != "hidden", showWebPractice);
         MainWindow? mainWindow = null;
@@ -40,6 +47,20 @@ internal static class DesktopAppHost
 
         DispatcherTimer hudTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
         long lastTrayTick = 0;
+
+        void OpenPracticePage()
+        {
+            string url = !string.IsNullOrWhiteSpace(config.WebPracticeUrl)
+                ? config.WebPracticeUrl!
+                : "https://app.keytrace.me/";
+
+            if (TryStartBundledSuiteWebIfNeeded(url))
+            {
+                return;
+            }
+
+            OpenUrl(url, tray.Notify);
+        }
 
         void SyncMiniHudVisual()
         {
@@ -73,7 +94,7 @@ internal static class DesktopAppHost
 
                 if (miniHud is null)
                 {
-                    miniHud = CreateMiniHud(config, baseDir, canTogglePause: true, OpenMainWindow, OpenSettingsDialog, collector.TogglePause, () => SetHudMode("hidden"));
+                    miniHud = CreateMiniHud(config, baseDir, canTogglePause: true, OpenPracticePage, OpenMainWindow, OpenSettingsDialog, collector.TogglePause, () => SetHudMode("hidden"));
                 }
 
                 miniHud.UpdateState(telemetry.Snapshot(), collector.IsPaused, config.CaptureText);
@@ -93,6 +114,7 @@ internal static class DesktopAppHost
                         config,
                         baseDir,
                         canTogglePause: true,
+                        OpenPracticePage,
                         OpenMainWindow,
                         () => SetHudMode("floating"),
                         OpenSettingsDialog,
@@ -259,6 +281,7 @@ internal static class DesktopAppHost
                     isPausedInitial: collector.IsPaused);
 
                 mainWindow.TogglePauseRequested += collector.TogglePause;
+                mainWindow.OpenPracticeRequested += OpenPracticePage;
                 mainWindow.OpenSettingsRequested += OpenSettingsDialog;
             }
 
@@ -273,11 +296,17 @@ internal static class DesktopAppHost
                 return;
             }
 
-            UpdateDialog dialog = new(() =>
-            {
-                collector.RequestStop();
-                Shutdown();
-            });
+            UpdateDialog dialog = new(
+                () =>
+                {
+                    collector.RequestStop();
+                    Shutdown();
+                },
+                onIgnoreVersion: tag =>
+                {
+                    config.IgnoredUpdateVersion = tag;
+                    SaveConfigSafe(config, baseDir);
+                });
             dialog.Show();
         }
 
@@ -389,21 +418,29 @@ internal static class DesktopAppHost
             OpenMainWindow();
         }
 
-        if (config.AutoCheckUpdates)
+        _ = Task.Run(async () =>
         {
-            _ = Task.Run(async () =>
+            string? promptedTag = null;
+            TimeSpan nextDelay = TimeSpan.FromMinutes(1);
+            while (!exiting)
             {
                 try
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(3));
-                    if (exiting)
+                    await Task.Delay(nextDelay);
+                    nextDelay = TimeSpan.FromHours(24);
+                    if (exiting || !config.AutoCheckUpdates)
                     {
-                        return;
+                        continue;
                     }
 
                     Updates.UpdateCheckResult check = await Updates.UpdateService.CheckLatestAsync();
-                    if (!exiting && check.HasUpdate)
+                    if (!exiting &&
+                        check.HasUpdate &&
+                        check.Latest is not null &&
+                        !string.Equals(config.IgnoredUpdateVersion, check.Latest.TagName, StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(promptedTag, check.Latest.TagName, StringComparison.OrdinalIgnoreCase))
                     {
+                        promptedTag = check.Latest.TagName;
                         _ = app.Dispatcher.BeginInvoke(() =>
                         {
                             if (!exiting)
@@ -416,9 +453,10 @@ internal static class DesktopAppHost
                 catch
                 {
                     // 自动检查更新失败静默忽略，不打扰用户
+                    nextDelay = TimeSpan.FromHours(24);
                 }
-            });
-        }
+            }
+        });
 
         hudTimer.Start();
         app.Run();
@@ -453,7 +491,7 @@ internal static class DesktopAppHost
             {
                 if (miniHud is null)
                 {
-                    miniHud = CreateMiniHud(config, baseDir, canTogglePause: false, mainWindow.BringToFront, null, null, () => SetMiniHudVisible(false));
+                    miniHud = CreateMiniHud(config, baseDir, canTogglePause: false, () => OpenUrl(config.WebPracticeUrl ?? "https://app.keytrace.me/", notify: null), mainWindow.BringToFront, null, null, () => SetMiniHudVisible(false));
                 }
 
                 miniHud.UpdateState(telemetry.Snapshot(), paused: false, config.CaptureText);
@@ -502,6 +540,7 @@ internal static class DesktopAppHost
         UserConfig config,
         string baseDir,
         bool canTogglePause,
+        Action openPractice,
         Action openMain,
         Action? openSettings,
         Action? togglePause,
@@ -513,6 +552,7 @@ internal static class DesktopAppHost
             canTogglePause,
             expandedInitial: config.MiniHudExpanded,
             hideLiveTextInitial: config.HideLiveText);
+        hud.OpenPracticeRequested += openPractice;
         hud.OpenMainWindowRequested += openMain;
         if (openSettings is not null)
         {
@@ -538,6 +578,7 @@ internal static class DesktopAppHost
         UserConfig config,
         string baseDir,
         bool canTogglePause,
+        Action openPractice,
         Action openMain,
         Action switchToFloating,
         Action? openSettings,
@@ -545,6 +586,7 @@ internal static class DesktopAppHost
         Action hideHud)
     {
         TaskbarHudWindow hud = new(config.TaskbarHudOffsetX, canTogglePause);
+        hud.OpenPracticeRequested += openPractice;
         hud.OpenMainWindowRequested += openMain;
         hud.SwitchToFloatingRequested += switchToFloating;
         if (openSettings is not null)
@@ -579,6 +621,63 @@ internal static class DesktopAppHost
     }
 
     internal static bool ShouldShowWebPractice(UserConfig config) => config.HasWebPracticeUrl;
+
+    private static bool TryStartBundledSuiteWebIfNeeded(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) ||
+            (!uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) && uri.Host != "127.0.0.1"))
+        {
+            return false;
+        }
+
+        int port = uri.Port > 0 ? uri.Port : 80;
+        try
+        {
+            using System.Net.Sockets.TcpClient probe = new();
+            if (probe.ConnectAsync("127.0.0.1", port).Wait(250) && probe.Connected)
+            {
+                return false; // 本地服务已在运行，直接打开浏览器即可
+            }
+        }
+        catch
+        {
+            // 未监听，继续尝试拉起套件自带网页服务
+        }
+
+        string? exeDir = System.IO.Path.GetDirectoryName(Environment.ProcessPath);
+        if (string.IsNullOrWhiteSpace(exeDir))
+        {
+            return false;
+        }
+
+        string? suiteDir = System.IO.Path.GetDirectoryName(exeDir);
+        if (string.IsNullOrWhiteSpace(suiteDir))
+        {
+            return false;
+        }
+
+        string webBat = System.IO.Path.Combine(suiteDir, "Start-Web-Only.bat");
+        if (!System.IO.File.Exists(webBat))
+        {
+            return false;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = webBat,
+                WorkingDirectory = suiteDir,
+                UseShellExecute = true,
+                WindowStyle = ProcessWindowStyle.Minimized,
+            });
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private static void OpenUrl(string url, Action<string>? notify)
     {

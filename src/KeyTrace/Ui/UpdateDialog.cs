@@ -25,15 +25,18 @@ internal sealed class UpdateDialog : Window
     private readonly TextBlock _statusText;
     private readonly StackPanel _notesPanel;
     private readonly Button _updateBtn;
+    private readonly Button _ignoreBtn;
     private readonly Button _openPageBtn;
     private readonly Action _requestExit;
+    private readonly Action<string>? _onIgnoreVersion;
     private readonly CancellationTokenSource _cts = new();
     private ReleaseInfo? _latestRelease;
     private bool _busy;
 
-    public UpdateDialog(Action requestExit)
+    public UpdateDialog(Action requestExit, Action<string>? onIgnoreVersion = null)
     {
         _requestExit = requestExit;
+        _onIgnoreVersion = onIgnoreVersion;
 
         Title = "KeyTrace 更新与日志";
         Width = 520;
@@ -101,7 +104,21 @@ internal sealed class UpdateDialog : Window
         footer.Children.Add(_openPageBtn);
 
         StackPanel rightBtns = new() { Orientation = Orientation.Horizontal };
-        _updateBtn = DarkTheme.CreateButton("一键更新并重启", primary: true, compact: true);
+        _ignoreBtn = DarkTheme.CreateButton("不再提示此版本", primary: false, compact: true);
+        _ignoreBtn.Padding = new Thickness(10, 5, 10, 5);
+        _ignoreBtn.Margin = new Thickness(0, 0, 8, 0);
+        _ignoreBtn.Visibility = Visibility.Collapsed;
+        _ignoreBtn.Click += (_, _) =>
+        {
+            if (_latestRelease is not null)
+            {
+                _onIgnoreVersion?.Invoke(_latestRelease.TagName);
+            }
+
+            Close();
+        };
+
+        _updateBtn = DarkTheme.CreateButton("下载并更新", primary: true, compact: true);
         _updateBtn.Padding = new Thickness(12, 5, 12, 5);
         _updateBtn.Margin = new Thickness(0, 0, 8, 0);
         _updateBtn.Visibility = Visibility.Collapsed;
@@ -111,6 +128,7 @@ internal sealed class UpdateDialog : Window
         closeBtn.Padding = new Thickness(12, 5, 12, 5);
         closeBtn.Click += (_, _) => Close();
 
+        rightBtns.Children.Add(_ignoreBtn);
         rightBtns.Children.Add(_updateBtn);
         rightBtns.Children.Add(closeBtn);
         DockPanel.SetDock(rightBtns, Dock.Right);
@@ -152,7 +170,12 @@ internal sealed class UpdateDialog : Window
 
         if (result.HasUpdate)
         {
-            _statusText.Text = $"发现新版本：{result.CurrentVersion} → {result.Latest.TagName}（更新不会影响你的本地打字数据）";
+            _statusText.Text = $"发现新版本 {result.CurrentVersion} → {result.Latest.TagName}，更新不触碰本地打字数据";
+            if (_onIgnoreVersion is not null)
+            {
+                _ignoreBtn.Visibility = Visibility.Visible;
+            }
+
             if (!string.IsNullOrWhiteSpace(result.Latest.ZipDownloadUrl))
             {
                 _updateBtn.Visibility = Visibility.Visible;
@@ -189,24 +212,29 @@ internal sealed class UpdateDialog : Window
 
     private void RenderNotes(string? remoteTag, string? remoteBody)
     {
-        _notesPanel.Children.Clear();
+        RenderChangelog(_notesPanel, remoteTag, remoteBody);
+    }
+
+    internal static void RenderChangelog(StackPanel target, string? remoteTag, string? remoteBody)
+    {
+        target.Children.Clear();
 
         List<string> cleanedRemoteLines = ExtractMeaningfulReleaseLines(remoteBody);
         bool hasRemoteNotes = !string.IsNullOrWhiteSpace(remoteTag) && cleanedRemoteLines.Count > 0;
 
         if (hasRemoteNotes)
         {
-            AddVersionHeader(remoteTag!, isLatest: true);
-            AppendMarkdownLines(cleanedRemoteLines);
+            AddVersionHeader(target, remoteTag!, isLatest: true);
+            AppendMarkdownLines(target, cleanedRemoteLines);
 
             // 若内置日志里还有历史版本，附在下方供查阅
-            _notesPanel.Children.Add(new Border
+            target.Children.Add(new Border
             {
                 Height = 1,
                 Background = DarkTheme.BorderBrush,
                 Margin = new Thickness(0, 12, 0, 10),
             });
-            _notesPanel.Children.Add(new TextBlock
+            target.Children.Add(new TextBlock
             {
                 Text = "历史更新日志",
                 FontSize = 12,
@@ -217,7 +245,7 @@ internal sealed class UpdateDialog : Window
         }
 
         string[] builtInLines = UpdateService.BuiltInChangelog.Replace("\r\n", "\n").Split('\n');
-        AppendMarkdownLines(builtInLines);
+        AppendMarkdownLines(target, builtInLines);
     }
 
     /// <summary>过滤掉 GitHub Release 里重复的「下载说明」样板段和原始 compare 链接行，保留真正的更新日志。</summary>
@@ -273,9 +301,9 @@ internal sealed class UpdateDialog : Window
         return result;
     }
 
-    private void AppendMarkdownLines(IEnumerable<string> lines)
+    private static void AppendMarkdownLines(StackPanel target, IEnumerable<string> lines)
     {
-        bool firstBlock = _notesPanel.Children.Count == 0;
+        bool firstBlock = target.Children.Count == 0;
         foreach (string raw in lines)
         {
             string trimmed = raw.Trim();
@@ -286,7 +314,7 @@ internal sealed class UpdateDialog : Window
 
             if (VersionHeadingRegex.IsMatch(trimmed))
             {
-                AddVersionHeader(trimmed, isLatest: firstBlock);
+                AddVersionHeader(target, trimmed, isLatest: firstBlock);
                 firstBlock = false;
                 continue;
             }
@@ -296,7 +324,7 @@ internal sealed class UpdateDialog : Window
                 trimmed.StartsWith("# ", StringComparison.Ordinal))
             {
                 string heading = trimmed.TrimStart('#').Trim();
-                _notesPanel.Children.Add(new TextBlock
+                target.Children.Add(new TextBlock
                 {
                     Text = heading,
                     FontSize = 13,
@@ -328,19 +356,19 @@ internal sealed class UpdateDialog : Window
                 Grid.SetColumn(content, 1);
                 row.Children.Add(dot);
                 row.Children.Add(content);
-                _notesPanel.Children.Add(row);
+                target.Children.Add(row);
                 firstBlock = false;
                 continue;
             }
 
             TextBlock para = BuildFormattedTextBlock(trimmed);
             para.Margin = new Thickness(0, 0, 0, 6);
-            _notesPanel.Children.Add(para);
+            target.Children.Add(para);
             firstBlock = false;
         }
     }
 
-    private void AddVersionHeader(string version, bool isLatest)
+    private static void AddVersionHeader(StackPanel target, string version, bool isLatest)
     {
         TextBlock tb = new()
         {
@@ -349,9 +377,9 @@ internal sealed class UpdateDialog : Window
             FontSize = 13.5,
             FontWeight = FontWeights.SemiBold,
             Foreground = isLatest ? DarkTheme.GreenBrush : DarkTheme.TextBrush,
-            Margin = new Thickness(0, _notesPanel.Children.Count == 0 ? 0 : 10, 0, 6),
+            Margin = new Thickness(0, target.Children.Count == 0 ? 0 : 10, 0, 6),
         };
-        _notesPanel.Children.Add(tb);
+        target.Children.Add(tb);
     }
 
     private static TextBlock BuildFormattedTextBlock(string markdownLine)
