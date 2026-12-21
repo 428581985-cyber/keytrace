@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using Microsoft.Win32;
 using KeyTrace.Collect;
 using KeyTrace.Control;
 using KeyTrace.Updates;
@@ -35,7 +36,9 @@ internal sealed class SettingsDialog : Window
     private readonly CheckBox _onlyTextInputsCheck;
     private readonly CheckBox _captureTextCheck;
     private readonly TextBox _exclusionInput;
+    private readonly WrapPanel _runningAppChips;
     private readonly WrapPanel _exclusionChips;
+    private readonly Dictionary<string, string> _friendlyNames = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly CheckBox _autoUpdateCheck;
 
@@ -237,14 +240,47 @@ internal sealed class SettingsDialog : Window
             FontSize = 12.5,
             FontWeight = FontWeights.SemiBold,
             Foreground = DarkTheme.TextBrush,
-            Margin = new Thickness(0, 0, 0, 6),
+            VerticalAlignment = VerticalAlignment.Center,
         };
+        Button browseExeBtn = DarkTheme.CreateButton("选择程序", primary: false, compact: true);
+        browseExeBtn.Padding = new Thickness(10, 3, 10, 3);
+        browseExeBtn.Margin = new Thickness(6, 0, 0, 0);
+        browseExeBtn.Click += (_, _) => BrowseAndAddExclusion();
+
+        Button refreshAppsBtn = DarkTheme.CreateButton("刷新列表", primary: false, compact: true);
+        refreshAppsBtn.Padding = new Thickness(10, 3, 10, 3);
+        refreshAppsBtn.Click += (_, _) => RenderRunningApps();
+
+        DockPanel exclHeaderRow = new() { Margin = new Thickness(0, 0, 0, 6) };
+        DockPanel.SetDock(browseExeBtn, Dock.Right);
+        DockPanel.SetDock(refreshAppsBtn, Dock.Right);
+        exclHeaderRow.Children.Add(browseExeBtn);
+        exclHeaderRow.Children.Add(refreshAppsBtn);
+        exclHeaderRow.Children.Add(exclTitle);
+
         TextBlock exclHint = new()
         {
-            Text = "常见密码管理器已默认自动跳过，此处可额外添加进程名如 wechat.exe",
+            Text = "常见密码管理器已默认自动跳过，可直接点选下方运行中的应用、浏览桌面快捷方式，或手动输入进程名",
             FontSize = 11.5,
             Foreground = DarkTheme.DimBrush,
             TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 8),
+        };
+
+        TextBlock runningLabel = new()
+        {
+            Text = "正在运行的应用 · 点击直接添加或取消",
+            FontSize = 11,
+            Foreground = DarkTheme.FaintBrush,
+            Margin = new Thickness(0, 0, 0, 5),
+        };
+        _runningAppChips = new WrapPanel { Orientation = Orientation.Horizontal };
+        ScrollViewer runningScroller = new()
+        {
+            Content = _runningAppChips,
+            MaxHeight = 76,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Margin = new Thickness(0, 0, 0, 8),
         };
 
@@ -273,6 +309,7 @@ internal sealed class SettingsDialog : Window
         exclInputRow.Children.Add(_exclusionInput);
 
         _exclusionChips = new WrapPanel { Orientation = Orientation.Horizontal };
+        RenderRunningApps();
         RenderExclusionChips();
 
         DockPanel dataRow = new();
@@ -301,7 +338,7 @@ internal sealed class SettingsDialog : Window
         privacyPanel.Children.Add(captureCard);
 
         Border exclCard = DarkTheme.CreateCard(
-            BuildStack(exclTitle, exclHint, exclInputRow, _exclusionChips),
+            BuildStack(exclHeaderRow, exclHint, runningLabel, runningScroller, exclInputRow, _exclusionChips),
             new Thickness(16, 12, 16, 12));
         exclCard.Margin = new Thickness(0, 0, 0, 10);
         privacyPanel.Children.Add(exclCard);
@@ -603,14 +640,212 @@ internal sealed class SettingsDialog : Window
             return;
         }
 
-        if (!_exclusions.Any(x => x.Equals(raw, StringComparison.OrdinalIgnoreCase)))
+        if (raw.Contains('\\') || raw.Contains('/'))
         {
-            _exclusions.Add(raw);
-            _onExclusionsChanged([.. _exclusions]);
-            RenderExclusionChips();
+            raw = Path.GetFileName(raw);
         }
 
+        if (!raw.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            raw += ".exe";
+        }
+
+        AddExclusionExe(raw);
         _exclusionInput.Text = "";
+    }
+
+    private void AddExclusionExe(string exeName, string? friendlyName = null)
+    {
+        string clean = exeName.Trim();
+        if (string.IsNullOrWhiteSpace(clean))
+        {
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(friendlyName))
+        {
+            _friendlyNames[clean] = friendlyName.Trim();
+        }
+
+        if (!_exclusions.Any(x => x.Equals(clean, StringComparison.OrdinalIgnoreCase)))
+        {
+            _exclusions.Add(clean);
+            _onExclusionsChanged([.. _exclusions]);
+            RenderRunningApps();
+            RenderExclusionChips();
+        }
+    }
+
+    private void ToggleExclusionExe(string exeName, string? friendlyName = null)
+    {
+        if (!string.IsNullOrWhiteSpace(friendlyName))
+        {
+            _friendlyNames[exeName] = friendlyName.Trim();
+        }
+
+        bool existed = _exclusions.RemoveAll(x => x.Equals(exeName, StringComparison.OrdinalIgnoreCase)) > 0;
+        if (!existed)
+        {
+            _exclusions.Add(exeName);
+        }
+
+        _onExclusionsChanged([.. _exclusions]);
+        RenderRunningApps();
+        RenderExclusionChips();
+    }
+
+    private void BrowseAndAddExclusion()
+    {
+        OpenFileDialog dlg = new()
+        {
+            Title = "选择不监控的应用程序或快捷方式",
+            Filter = "应用程序|*.exe|所有文件|*.*",
+            CheckFileExists = true,
+            DereferenceLinks = true,
+        };
+        if (dlg.ShowDialog(this) != true || string.IsNullOrWhiteSpace(dlg.FileName))
+        {
+            return;
+        }
+
+        string exeName = Path.GetFileName(dlg.FileName);
+        if (string.IsNullOrWhiteSpace(exeName))
+        {
+            return;
+        }
+
+        string? friendly = TryGetFriendlyNameFromPath(dlg.FileName);
+        AddExclusionExe(exeName, friendly);
+    }
+
+    private void RenderRunningApps()
+    {
+        _runningAppChips.Children.Clear();
+        List<(string Exe, string Label)> apps = EnumerateRunningDesktopApps();
+        if (apps.Count == 0)
+        {
+            _runningAppChips.Children.Add(new TextBlock
+            {
+                Text = "未检测到其他运行中的桌面窗口，可点右上角选择程序",
+                FontSize = 11.5,
+                Foreground = DarkTheme.FaintBrush,
+            });
+            return;
+        }
+
+        foreach ((string exe, string label) in apps)
+        {
+            _friendlyNames[exe] = label;
+            bool isExcluded = _exclusions.Any(x => x.Equals(exe, StringComparison.OrdinalIgnoreCase));
+            string capturedExe = exe;
+            string capturedLabel = label;
+
+            Button pill = DarkTheme.CreateButton(isExcluded ? $"✓ {label}" : $"+ {label}", primary: false, compact: true);
+            pill.Padding = new Thickness(8, 3, 8, 3);
+            pill.Margin = new Thickness(0, 0, 6, 6);
+            pill.FontSize = 11.5;
+            pill.ToolTip = $"进程名：{exe}";
+            DarkTheme.SetPillActive(pill, isExcluded);
+            pill.Click += (_, _) => ToggleExclusionExe(capturedExe, capturedLabel);
+            _runningAppChips.Children.Add(pill);
+        }
+    }
+
+    private static List<(string Exe, string Label)> EnumerateRunningDesktopApps()
+    {
+        Dictionary<string, string> seen = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> skip = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "keytrace.exe",
+            "explorer.exe",
+            "ApplicationFrameHost.exe",
+            "TextInputHost.exe",
+            "SystemSettings.exe",
+            "ShellExperienceHost.exe",
+            "SearchHost.exe",
+        };
+
+        try
+        {
+            foreach (Process proc in Process.GetProcesses())
+            {
+                try
+                {
+                    if (proc.MainWindowHandle == IntPtr.Zero || string.IsNullOrWhiteSpace(proc.MainWindowTitle))
+                    {
+                        continue;
+                    }
+
+                    string exe = proc.ProcessName + ".exe";
+                    if (skip.Contains(exe) || seen.ContainsKey(exe))
+                    {
+                        continue;
+                    }
+
+                    string? friendly = null;
+                    try
+                    {
+                        string? path = proc.MainModule?.FileName;
+                        if (!string.IsNullOrWhiteSpace(path))
+                        {
+                            friendly = TryGetFriendlyNameFromPath(path);
+                        }
+                    }
+                    catch
+                    {
+                        // 权限受限进程回退到窗口标题或进程名
+                    }
+
+                    if (string.IsNullOrWhiteSpace(friendly))
+                    {
+                        friendly = proc.ProcessName;
+                    }
+
+                    seen[exe] = friendly;
+                }
+                catch
+                {
+                    // 忽略已退出或无权限读取的进程
+                }
+                finally
+                {
+                    proc.Dispose();
+                }
+            }
+        }
+        catch
+        {
+            // Ignore enumeration errors
+        }
+
+        return [.. seen
+            .OrderBy(kv => kv.Value, StringComparer.CurrentCultureIgnoreCase)
+            .Select(kv => (kv.Key, kv.Value))];
+    }
+
+    private static string? TryGetFriendlyNameFromPath(string path)
+    {
+        try
+        {
+            FileVersionInfo info = FileVersionInfo.GetVersionInfo(path);
+            string? desc = info.FileDescription?.Trim();
+            if (!string.IsNullOrWhiteSpace(desc) && desc.Length <= 24)
+            {
+                return desc;
+            }
+
+            string? prod = info.ProductName?.Trim();
+            if (!string.IsNullOrWhiteSpace(prod) && prod.Length <= 24)
+            {
+                return prod;
+            }
+        }
+        catch
+        {
+            // Ignore version info errors
+        }
+
+        return null;
     }
 
     private void RenderExclusionChips()
@@ -630,11 +865,15 @@ internal sealed class SettingsDialog : Window
         foreach (string exe in _exclusions)
         {
             string captured = exe;
+            string display = _friendlyNames.TryGetValue(captured, out string? name) &&
+                !name.Equals(Path.GetFileNameWithoutExtension(captured), StringComparison.OrdinalIgnoreCase)
+                ? $"{name} · {captured}"
+                : captured;
             StackPanel chipRow = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             chipRow.Children.Add(new TextBlock
             {
-                Text = captured,
-                FontFamily = DarkTheme.MonoFont,
+                Text = display,
+                FontFamily = DarkTheme.UiFont,
                 FontSize = 11.5,
                 Foreground = DarkTheme.TextBrush,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -651,6 +890,7 @@ internal sealed class SettingsDialog : Window
             {
                 _exclusions.RemoveAll(x => x.Equals(captured, StringComparison.OrdinalIgnoreCase));
                 _onExclusionsChanged([.. _exclusions]);
+                RenderRunningApps();
                 RenderExclusionChips();
             };
             chipRow.Children.Add(removeBtn);

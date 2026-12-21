@@ -43,6 +43,10 @@ internal static class UpdateService
     internal static string ActiveReleasesPageUrl => RepoReleasesPageUrl;
 
     internal const string BuiltInChangelog =
+        "v0.5.2\r\n" +
+        "- 系统托盘右键菜单全面重写为深色圆角现代风格，去除默认白底与左侧灰条，文案更精简清爽。\r\n" +
+        "- 修复任务栏状态条与桌面悬浮条右键菜单点击外部区域不自动关闭的问题。\r\n" +
+        "- 设置页「不监控的应用」大幅升级：自动列出当前正在运行的桌面应用（展示中文友好名称，点击一键添加/取消），并支持直接浏览桌面快捷方式或程序文件，无需再手动猜进程名。\r\n\r\n" +
         "v0.5.1\r\n" +
         "- Windows 安装向导与卸载界面全面汉化为简体中文（含默认勾选创建桌面快捷方式与安装完成后立即启动）。\r\n" +
         "- 优化非文本输入框与快捷键场景：按键仍会实时累加「今日击键」与「分时段击键」，保持响应感，同时严格不进入打字速度、错键与弱键分析。\r\n\r\n" +

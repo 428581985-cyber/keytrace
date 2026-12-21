@@ -497,11 +497,75 @@ internal static class DarkTheme
         ContextMenu menu = new()
         {
             HasDropShadow = false,
+            StaysOpen = false,
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
             Template = (ControlTemplate)System.Windows.Markup.XamlReader.Parse(menuTemplateXaml),
         };
+
+        System.Windows.Threading.DispatcherTimer? outsideClickTimer = null;
+        bool prevMouseDown = false;
+
+        menu.Opened += (_, _) =>
+        {
+            IntPtr popupHwnd = (PresentationSource.FromVisual(menu) as HwndSource)?.Handle ?? IntPtr.Zero;
+            if (popupHwnd != IntPtr.Zero)
+            {
+                _ = NativeMethods.SetForegroundWindow(popupHwnd);
+            }
+
+            prevMouseDown = IsAnyMouseButtonDown();
+            outsideClickTimer?.Stop();
+            outsideClickTimer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(40),
+            };
+            outsideClickTimer.Tick += (_, _) =>
+            {
+                if (!menu.IsOpen)
+                {
+                    outsideClickTimer?.Stop();
+                    return;
+                }
+
+                bool down = IsAnyMouseButtonDown();
+                bool justPressed = down && !prevMouseDown;
+                prevMouseDown = down;
+                if (!justPressed)
+                {
+                    return;
+                }
+
+                IntPtr hwnd = (PresentationSource.FromVisual(menu) as HwndSource)?.Handle ?? IntPtr.Zero;
+                if (hwnd != IntPtr.Zero && NativeMethods.GetWindowRect(hwnd, out NativeMethods.RECT rect))
+                {
+                    System.Drawing.Point pt = System.Windows.Forms.Control.MousePosition;
+                    if (pt.X < rect.Left || pt.X > rect.Right || pt.Y < rect.Top || pt.Y > rect.Bottom)
+                    {
+                        menu.IsOpen = false;
+                    }
+                }
+            };
+            outsideClickTimer.Start();
+        };
+
+        menu.Closed += (_, _) =>
+        {
+            outsideClickTimer?.Stop();
+            outsideClickTimer = null;
+        };
+
         return menu;
+    }
+
+    private static bool IsAnyMouseButtonDown()
+    {
+        const int VkLButton = 0x01;
+        const int VkRButton = 0x02;
+        const int VkMButton = 0x04;
+        return (NativeMethods.GetAsyncKeyState(VkLButton) & 0x8000) != 0
+            || (NativeMethods.GetAsyncKeyState(VkRButton) & 0x8000) != 0
+            || (NativeMethods.GetAsyncKeyState(VkMButton) & 0x8000) != 0;
     }
 
     public static MenuItem CreateDarkMenuItem(string header, Action? onClick = null, bool isEnabled = true)
