@@ -286,7 +286,7 @@ internal static class DesktopAppHost
             mainWindow.BringToFront();
         }
 
-        void OpenUpdateDialog()
+        void OpenUpdateDialog(Updates.UpdateCheckResult? preloaded = null)
         {
             if (exiting)
             {
@@ -303,7 +303,8 @@ internal static class DesktopAppHost
                 {
                     config.IgnoredUpdateVersion = tag;
                     SaveConfigSafe(config, baseDir);
-                });
+                },
+                preloadedResult: preloaded);
             dialog.Show();
         }
 
@@ -361,7 +362,7 @@ internal static class DesktopAppHost
 
         tray.OpenWindowRequested += OpenMainWindow;
         tray.OpenSettingsRequested += OpenSettingsDialog;
-        tray.CheckUpdateRequested += OpenUpdateDialog;
+        tray.CheckUpdateRequested += () => OpenUpdateDialog(null);
         tray.ToggleMiniHudRequested += () => SetHudMode(config.HudMode == "hidden" ? "floating" : "hidden");
         tray.TogglePauseRequested += collector.TogglePause;
         tray.OpenWebPracticeRequested += OpenPracticePage;
@@ -434,7 +435,7 @@ internal static class DesktopAppHost
                         {
                             if (!exiting)
                             {
-                                OpenUpdateDialog();
+                                OpenUpdateDialog(check);
                             }
                         });
                     }

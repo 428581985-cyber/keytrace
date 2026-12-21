@@ -31,14 +31,19 @@ internal sealed class UpdateDialog : Window
     private readonly Button _openPageBtn;
     private readonly Action _requestExit;
     private readonly Action<string>? _onIgnoreVersion;
+    private readonly UpdateCheckResult? _preloadedResult;
     private readonly CancellationTokenSource _cts = new();
     private ReleaseInfo? _latestRelease;
     private bool _busy;
 
-    public UpdateDialog(Action requestExit, Action<string>? onIgnoreVersion = null)
+    public UpdateDialog(
+        Action requestExit,
+        Action<string>? onIgnoreVersion = null,
+        UpdateCheckResult? preloadedResult = null)
     {
         _requestExit = requestExit;
         _onIgnoreVersion = onIgnoreVersion;
+        _preloadedResult = preloadedResult;
 
         Title = "KeyTrace 更新与日志";
         Width = 520;
@@ -159,7 +164,15 @@ internal sealed class UpdateDialog : Window
         root.Children.Add(footer);
 
         Content = root;
-        Loaded += (_, _) => _ = RunCheckAsync();
+        if (_preloadedResult is not null)
+        {
+            ApplyCheckResult(_preloadedResult);
+        }
+        else
+        {
+            Loaded += (_, _) => _ = RunCheckAsync();
+        }
+
         Closed += (_, _) =>
         {
             _cts.Cancel();
@@ -175,6 +188,11 @@ internal sealed class UpdateDialog : Window
             return;
         }
 
+        ApplyCheckResult(result);
+    }
+
+    private void ApplyCheckResult(UpdateCheckResult result)
+    {
         _latestRelease = result.Latest;
         if (result.ErrorMessage is not null)
         {

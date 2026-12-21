@@ -186,11 +186,17 @@ internal static class Program
         string baseDir = UserConfig.BaseDirectoryFromEvents(target);
         UserConfig config = UserConfig.Load(baseDir);
 
+        bool silentStart = HasFlag(args, "--silent") || HasFlag(args, "--background");
         using Mutex? instance = ControlSignals.TryAcquireInstance();
         if (instance is null)
         {
+            if (!silentStart && ControlSignals.RequestShowViaFile(baseDir))
+            {
+                return 0;
+            }
+
             Console.Error.WriteLine("已经有一个 KeyTrace 在运行了。");
-            return 1;
+            return silentStart ? 0 : 1;
         }
 
         (EventWaitHandle stopSignal, EventWaitHandle pauseSignal, EventWaitHandle showSignal) = ControlSignals.CreateServerSide();

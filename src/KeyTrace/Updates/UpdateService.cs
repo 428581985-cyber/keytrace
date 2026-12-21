@@ -43,6 +43,10 @@ internal static class UpdateService
     internal static string ActiveReleasesPageUrl => RepoReleasesPageUrl;
 
     internal const string BuiltInChangelog =
+        "v0.5.3\r\n" +
+        "- 修复后台已运行时再次点击桌面或开始菜单快捷方式无反应的问题：现在会立刻唤醒并置顶 KeyTrace 主窗口。\r\n" +
+        "- 修复任务栏状态条与悬浮条右键菜单弹出后闪退消失的问题，同时完整支持点击外部区域或按 Esc 自动关闭。\r\n" +
+        "- 修复设置页与定时自动检查更新弹窗重复请求一次 GitHub API 的问题，发现新版本后直接复用结果秒开弹窗。\r\n\r\n" +
         "v0.5.2\r\n" +
         "- 系统托盘右键菜单全面重写为深色圆角现代风格，去除默认白底与左侧灰条，文案更精简清爽。\r\n" +
         "- 修复任务栏状态条与桌面悬浮条右键菜单点击外部区域不自动关闭的问题。\r\n" +

@@ -497,28 +497,24 @@ internal static class DarkTheme
         ContextMenu menu = new()
         {
             HasDropShadow = false,
-            StaysOpen = false,
+            StaysOpen = true,
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
             Template = (ControlTemplate)System.Windows.Markup.XamlReader.Parse(menuTemplateXaml),
         };
 
         System.Windows.Threading.DispatcherTimer? outsideClickTimer = null;
+        bool armed = false;
         bool prevMouseDown = false;
 
         menu.Opened += (_, _) =>
         {
-            IntPtr popupHwnd = (PresentationSource.FromVisual(menu) as HwndSource)?.Handle ?? IntPtr.Zero;
-            if (popupHwnd != IntPtr.Zero)
-            {
-                _ = NativeMethods.SetForegroundWindow(popupHwnd);
-            }
-
-            prevMouseDown = IsAnyMouseButtonDown();
+            armed = !IsAnyMouseButtonDown();
+            prevMouseDown = !armed;
             outsideClickTimer?.Stop();
             outsideClickTimer = new System.Windows.Threading.DispatcherTimer
             {
-                Interval = TimeSpan.FromMilliseconds(40),
+                Interval = TimeSpan.FromMilliseconds(30),
             };
             outsideClickTimer.Tick += (_, _) =>
             {
@@ -528,7 +524,26 @@ internal static class DarkTheme
                     return;
                 }
 
+                // Esc 键关闭
+                const int VkEscape = 0x1B;
+                if ((NativeMethods.GetAsyncKeyState(VkEscape) & 0x8000) != 0)
+                {
+                    menu.IsOpen = false;
+                    return;
+                }
+
                 bool down = IsAnyMouseButtonDown();
+                if (!armed)
+                {
+                    if (!down)
+                    {
+                        armed = true;
+                        prevMouseDown = false;
+                    }
+
+                    return;
+                }
+
                 bool justPressed = down && !prevMouseDown;
                 prevMouseDown = down;
                 if (!justPressed)

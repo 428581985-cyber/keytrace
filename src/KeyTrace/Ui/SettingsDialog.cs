@@ -68,7 +68,7 @@ internal sealed class SettingsDialog : Window
         Action<bool> onCaptureTextChanged,
         Action<IReadOnlyList<string>> onExclusionsChanged,
         Action<bool> onAutoCheckUpdatesChanged,
-        Action onCheckUpdateNow,
+        Action<UpdateCheckResult?> onCheckUpdateNow,
         Action onRestartNow)
     {
         _initialCaptureText = initialCaptureText;
@@ -388,7 +388,7 @@ internal sealed class SettingsDialog : Window
                     updateStatusText.Text = $"发现新版本 {res.Latest.TagName}";
                     updateStatusText.Foreground = DarkTheme.GreenBrush;
                     UpdateDialog.RenderChangelog(changelogPanel, res.Latest.TagName, res.Latest.Body);
-                    onCheckUpdateNow();
+                    onCheckUpdateNow(res);
                 }
                 else
                 {
