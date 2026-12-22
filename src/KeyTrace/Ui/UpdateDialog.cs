@@ -32,6 +32,7 @@ internal sealed class UpdateDialog : Window
     private readonly Action _requestExit;
     private readonly Action<string>? _onIgnoreVersion;
     private readonly UpdateCheckResult? _preloadedResult;
+    private string? _preloadedInstallerPath;
     private readonly CancellationTokenSource _cts = new();
     private ReleaseInfo? _latestRelease;
     private bool _busy;
@@ -39,11 +40,13 @@ internal sealed class UpdateDialog : Window
     public UpdateDialog(
         Action requestExit,
         Action<string>? onIgnoreVersion = null,
-        UpdateCheckResult? preloadedResult = null)
+        UpdateCheckResult? preloadedResult = null,
+        string? preloadedInstallerPath = null)
     {
         _requestExit = requestExit;
         _onIgnoreVersion = onIgnoreVersion;
         _preloadedResult = preloadedResult;
+        _preloadedInstallerPath = preloadedInstallerPath;
 
         Title = "KeyTrace 更新与日志";
         Width = 520;
@@ -210,14 +213,23 @@ internal sealed class UpdateDialog : Window
 
         if (result.HasUpdate)
         {
+            if (string.IsNullOrWhiteSpace(_preloadedInstallerPath))
+            {
+                _preloadedInstallerPath = UpdateService.TryGetExistingCachedPackage(result.Latest);
+            }
+
+            bool readyToInstall = !string.IsNullOrWhiteSpace(_preloadedInstallerPath) && System.IO.File.Exists(_preloadedInstallerPath);
             string fromLabel = result.CurrentVersion == "v0.0.0" ? "旧版套件" : result.CurrentVersion;
-            _statusText.Text = $"发现新版本 {fromLabel} → {result.Latest.TagName}，更新不触碰本地打字数据";
+            _statusText.Text = readyToInstall
+                ? $"新版本 {fromLabel} → {result.Latest.TagName} 已在后台下载完成，点击「立即安装」即可升级，不触碰本地打字数据"
+                : $"发现新版本 {fromLabel} → {result.Latest.TagName}，更新不触碰本地打字数据";
+            _updateBtn.Content = readyToInstall ? "立即安装" : "下载并更新";
             if (_onIgnoreVersion is not null)
             {
                 _ignoreBtn.Visibility = Visibility.Visible;
             }
 
-            if (!string.IsNullOrWhiteSpace(result.Latest.ZipDownloadUrl))
+            if (readyToInstall || !string.IsNullOrWhiteSpace(result.Latest.ZipDownloadUrl))
             {
                 _updateBtn.Visibility = Visibility.Visible;
             }
@@ -249,11 +261,18 @@ internal sealed class UpdateDialog : Window
                 _progressFill.Width = Math.Clamp(pct / 100.0, 0, 1) * (_progressTrack.ActualWidth - 2);
             }
         });
-        (bool ok, string message) = await UpdateService.DownloadAndApplyUpdateAsync(
-            _latestRelease,
-            progress,
-            () => Dispatcher.BeginInvoke(_requestExit),
-            _cts.Token);
+        (bool ok, string message) = !string.IsNullOrWhiteSpace(_preloadedInstallerPath) && System.IO.File.Exists(_preloadedInstallerPath)
+            ? await UpdateService.ApplyDownloadedUpdateAsync(
+                _latestRelease,
+                _preloadedInstallerPath,
+                progress,
+                () => Dispatcher.BeginInvoke(_requestExit),
+                _cts.Token)
+            : await UpdateService.DownloadAndApplyUpdateAsync(
+                _latestRelease,
+                progress,
+                () => Dispatcher.BeginInvoke(_requestExit),
+                _cts.Token);
         _statusText.Text = message;
         if (!ok)
         {

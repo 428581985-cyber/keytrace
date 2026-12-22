@@ -29,6 +29,7 @@ internal sealed class UserConfig
     public bool CaptureText { get; set; } = true;
     public bool OnlyRecordTextInputs { get; set; } = true;
     public bool AutoCheckUpdates { get; set; } = true;
+    public bool AutoDownloadUpdates { get; set; } = true;
     public string? IgnoredUpdateVersion { get; set; }
     public bool AutoStartInitialized { get; set; }
     public bool StartSilentOnBoot { get; set; } = true;
@@ -97,6 +98,7 @@ internal sealed class UserConfig
         CaptureText = CaptureText,
         OnlyRecordTextInputs = OnlyRecordTextInputs,
         AutoCheckUpdates = AutoCheckUpdates,
+        AutoDownloadUpdates = AutoDownloadUpdates,
         IgnoredUpdateVersion = IgnoredUpdateVersion,
         AutoStartInitialized = AutoStartInitialized,
         StartSilentOnBoot = StartSilentOnBoot,

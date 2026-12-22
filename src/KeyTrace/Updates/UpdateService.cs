@@ -43,6 +43,9 @@ internal static class UpdateService
     internal static string ActiveReleasesPageUrl => RepoReleasesPageUrl;
 
     internal const string BuiltInChangelog =
+        "v0.5.4\r\n" +
+        "- 新增后台自动静默下载更新（默认开启，可在设置页「版本与更新」随时开关）：检测到新版本后后台静默下载并校验安装包，完成后弹窗提示一键「立即安装」，无需等待下载。\r\n" +
+        "- 优化 Windows 安装向导：跳过多余的开始菜单文件夹选择页，并补全全部简体中文文案。\r\n\r\n" +
         "v0.5.3\r\n" +
         "- 修复后台已运行时再次点击桌面或开始菜单快捷方式无反应的问题：现在会立刻唤醒并置顶 KeyTrace 主窗口。\r\n" +
         "- 修复任务栏状态条与悬浮条右键菜单弹出后闪退消失的问题，同时完整支持点击外部区域或按 Esc 自动关闭。\r\n" +
@@ -277,32 +280,100 @@ internal static class UpdateService
         }
     }
 
-    public static async Task<(bool Ok, string Message)> DownloadAndApplyUpdateAsync(
+    internal static string GetCachedPackagePath(ReleaseInfo release)
+    {
+        string safeTag = SanitizePathSegment(release.TagName);
+        string ext = release.IsInstaller ? "setup.exe" : "update.zip";
+        return Path.Combine(Path.GetTempPath(), "keytrace-update-cache", safeTag, ext);
+    }
+
+    internal static string? TryGetExistingCachedPackage(ReleaseInfo release)
+    {
+        string path = GetCachedPackagePath(release);
+        try
+        {
+            if (File.Exists(path) && new FileInfo(path).Length > 0)
+            {
+                return path;
+            }
+        }
+        catch
+        {
+            // Ignore IO errors
+        }
+
+        return null;
+    }
+
+    private static string SanitizePathSegment(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return "unknown";
+        }
+
+        char[] invalid = Path.GetInvalidFileNameChars();
+        StringBuilder sb = new(raw.Length);
+        foreach (char c in raw.Trim())
+        {
+            sb.Append(Array.IndexOf(invalid, c) >= 0 || c is '.' or ' ' ? '_' : c);
+        }
+
+        string result = sb.ToString().Trim('_');
+        return string.IsNullOrWhiteSpace(result) ? "unknown" : result;
+    }
+
+    public static async Task<(bool Ok, string? PackagePath, string Message)> DownloadAndVerifyInstallerAsync(
         ReleaseInfo release,
         IProgress<UpdateProgress>? progress,
-        Action requestExit,
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(release.ZipDownloadUrl) || string.IsNullOrWhiteSpace(release.ZipAssetName))
         {
-            return (false, "该版本未附带 Windows 安装包，请打开发布页手动下载。");
+            return (false, null, "该版本未附带 Windows 安装包，请打开发布页手动下载。");
         }
 
-        string? exePath = Environment.ProcessPath;
-        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
-        {
-            return (false, "无法定位当前程序路径，请打开发布页手动更新。");
-        }
-
-        string appDir = Path.GetDirectoryName(exePath) ?? "";
-        string stageRoot = Path.Combine(Path.GetTempPath(), "keytrace-update-" + Guid.NewGuid().ToString("N")[..8]);
-        string packagePath = Path.Combine(stageRoot, release.IsInstaller ? "setup.exe" : "update.zip");
-        string extractDir = Path.Combine(stageRoot, "extract");
-        Directory.CreateDirectory(stageRoot);
+        string cachePath = GetCachedPackagePath(release);
+        string cacheDir = Path.GetDirectoryName(cachePath) ?? Path.GetTempPath();
+        Directory.CreateDirectory(cacheDir);
+        string partPath = cachePath + "." + Guid.NewGuid().ToString("N")[..8] + ".part";
 
         try
         {
             using HttpClient http = CreateHttpClient(timeoutSeconds: 300);
+
+            string? expectedSha256 = null;
+            if (!string.IsNullOrWhiteSpace(release.ChecksumsUrl))
+            {
+                string sumsText = await http.GetStringAsync(release.ChecksumsUrl, ct).ConfigureAwait(false);
+                expectedSha256 = ParseSha256ForAsset(sumsText, release.ZipAssetName);
+            }
+
+            if (release.IsInstaller && string.IsNullOrWhiteSpace(expectedSha256))
+            {
+                return (false, null, "缺少安装包 SHA256 校验信息，已中止更新。");
+            }
+
+            // 如果缓存中已有同版本且校验通过的安装包，直接复用
+            if (File.Exists(cachePath))
+            {
+                if (!string.IsNullOrWhiteSpace(expectedSha256))
+                {
+                    if (await VerifyFileSha256Async(cachePath, expectedSha256, ct).ConfigureAwait(false))
+                    {
+                        progress?.Report(new UpdateProgress("安装包已就绪，准备安装…", 100));
+                        return (true, cachePath, "安装包已在后台下载并校验完成。");
+                    }
+
+                    TryDeleteFile(cachePath);
+                }
+                else if (new FileInfo(cachePath).Length > 0)
+                {
+                    progress?.Report(new UpdateProgress("安装包已就绪，准备安装…", 100));
+                    return (true, cachePath, "安装包已在后台下载完成。");
+                }
+            }
+
             progress?.Report(new UpdateProgress($"正在连接下载 {release.ZipAssetName}…", 0));
 
             using (HttpResponseMessage dlResp = await http.GetAsync(release.ZipDownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
@@ -310,7 +381,7 @@ internal static class UpdateService
                 dlResp.EnsureSuccessStatusCode();
                 long? totalBytes = dlResp.Content.Headers.ContentLength;
                 await using Stream netStream = await dlResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-                await using FileStream fileStream = new(packagePath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+                await using FileStream fileStream = new(partPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
 
                 byte[] buffer = new byte[81920];
                 long received = 0;
@@ -339,32 +410,57 @@ internal static class UpdateService
                 }
             }
 
-            bool verified = false;
-            if (!string.IsNullOrWhiteSpace(release.ChecksumsUrl))
+            if (!string.IsNullOrWhiteSpace(expectedSha256))
             {
                 progress?.Report(new UpdateProgress("正在校验 SHA256…", 100));
-                string sumsText = await http.GetStringAsync(release.ChecksumsUrl, ct).ConfigureAwait(false);
-                string? expected = ParseSha256ForAsset(sumsText, release.ZipAssetName);
-                if (!string.IsNullOrWhiteSpace(expected))
+                if (!await VerifyFileSha256Async(partPath, expectedSha256, ct).ConfigureAwait(false))
                 {
-                    await using FileStream verifyStream = File.OpenRead(packagePath);
-                    byte[] hashBytes = await SHA256.HashDataAsync(verifyStream, ct).ConfigureAwait(false);
-                    string actual = Convert.ToHexString(hashBytes).ToLowerInvariant();
-                    verified = actual.Equals(expected, StringComparison.OrdinalIgnoreCase);
-                    if (!verified)
-                    {
-                        return (false, "SHA256 校验失败，已中止更新以保障安全。");
-                    }
+                    TryDeleteFile(partPath);
+                    return (false, null, "SHA256 校验失败，已中止更新以保障安全。");
                 }
             }
+
+            File.Move(partPath, cachePath, overwrite: true);
+            return (true, cachePath, "安装包已下载并校验完成。");
+        }
+        catch (Exception ex)
+        {
+            TryDeleteFile(partPath);
+            return (false, null, $"下载更新失败：{ex.Message}");
+        }
+    }
+
+    public static async Task<(bool Ok, string Message)> ApplyDownloadedUpdateAsync(
+        ReleaseInfo release,
+        string downloadedPackagePath,
+        IProgress<UpdateProgress>? progress,
+        Action requestExit,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(downloadedPackagePath) || !File.Exists(downloadedPackagePath))
+        {
+            return (false, "未找到已下载的安装包，请重新下载更新。");
+        }
+
+        string? exePath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+        {
+            return (false, "无法定位当前程序路径，请打开发布页手动更新。");
+        }
+
+        string appDir = Path.GetDirectoryName(exePath) ?? "";
+        string stageRoot = Path.Combine(Path.GetTempPath(), "keytrace-update-" + Guid.NewGuid().ToString("N")[..8]);
+        string packagePath = Path.Combine(stageRoot, release.IsInstaller ? "setup.exe" : "update.zip");
+        string extractDir = Path.Combine(stageRoot, "extract");
+        Directory.CreateDirectory(stageRoot);
+
+        try
+        {
+            File.Copy(downloadedPackagePath, packagePath, overwrite: true);
 
             string apply;
             if (release.IsInstaller)
             {
-                if (!verified)
-                {
-                    return (false, "缺少安装包 SHA256 校验信息，已中止更新。");
-                }
                 progress?.Report(new UpdateProgress("校验通过，正在启动静默升级…", 100));
                 apply = "\"%KT_PACKAGE%\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR=\"%KT_APP%\"";
             }
@@ -418,6 +514,44 @@ internal static class UpdateService
         catch (Exception ex)
         {
             return (false, $"更新失败：{ex.Message}");
+        }
+    }
+
+    public static async Task<(bool Ok, string Message)> DownloadAndApplyUpdateAsync(
+        ReleaseInfo release,
+        IProgress<UpdateProgress>? progress,
+        Action requestExit,
+        CancellationToken ct = default)
+    {
+        (bool ok, string? pkgPath, string dlMsg) = await DownloadAndVerifyInstallerAsync(release, progress, ct).ConfigureAwait(false);
+        if (!ok || string.IsNullOrWhiteSpace(pkgPath))
+        {
+            return (false, dlMsg);
+        }
+
+        return await ApplyDownloadedUpdateAsync(release, pkgPath, progress, requestExit, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<bool> VerifyFileSha256Async(string filePath, string expectedSha256, CancellationToken ct)
+    {
+        await using FileStream verifyStream = File.OpenRead(filePath);
+        byte[] hashBytes = await SHA256.HashDataAsync(verifyStream, ct).ConfigureAwait(false);
+        string actual = Convert.ToHexString(hashBytes).ToLowerInvariant();
+        return actual.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // Ignore cleanup failure
         }
     }
 

@@ -41,6 +41,7 @@ internal sealed class SettingsDialog : Window
     private readonly Dictionary<string, string> _friendlyNames = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly CheckBox _autoUpdateCheck;
+    private readonly CheckBox _autoDownloadUpdateCheck;
 
     private readonly TextBlock _footerInfoText;
     private readonly Button _restartBtn;
@@ -68,6 +69,7 @@ internal sealed class SettingsDialog : Window
         Action<bool> onCaptureTextChanged,
         Action<IReadOnlyList<string>> onExclusionsChanged,
         Action<bool> onAutoCheckUpdatesChanged,
+        Action<bool> onAutoDownloadUpdatesChanged,
         Action<UpdateCheckResult?> onCheckUpdateNow,
         Action onRestartNow)
     {
@@ -350,9 +352,32 @@ internal sealed class SettingsDialog : Window
         {
             Content = "每天自动检查新版本",
             IsChecked = config.AutoCheckUpdates,
-            Margin = new Thickness(0, 0, 0, 12),
+            Margin = new Thickness(0, 0, 0, 8),
         };
-        WireCheck(_autoUpdateCheck, onAutoCheckUpdatesChanged);
+        _autoUpdateCheck.Checked += (_, _) =>
+        {
+            if (!_suppressEvents)
+            {
+                onAutoCheckUpdatesChanged(true);
+                UpdateSubToggleStates();
+            }
+        };
+        _autoUpdateCheck.Unchecked += (_, _) =>
+        {
+            if (!_suppressEvents)
+            {
+                onAutoCheckUpdatesChanged(false);
+                UpdateSubToggleStates();
+            }
+        };
+
+        _autoDownloadUpdateCheck = new CheckBox
+        {
+            Content = "发现新版本后自动静默下载并提示安装",
+            IsChecked = config.AutoDownloadUpdates,
+            Margin = new Thickness(20, 0, 0, 12),
+        };
+        WireCheck(_autoDownloadUpdateCheck, onAutoDownloadUpdatesChanged);
 
         TextBlock updateStatusText = new()
         {
@@ -428,7 +453,7 @@ internal sealed class SettingsDialog : Window
         StackPanel updatePanel = new();
         updatePanel.Children.Add(SectionTitle("版本与更新"));
         Border updateCtrlCard = DarkTheme.CreateCard(
-            BuildStack(_autoUpdateCheck, checkRow),
+            BuildStack(_autoUpdateCheck, _autoDownloadUpdateCheck, checkRow),
             new Thickness(16, 12, 16, 12));
         updateCtrlCard.Margin = new Thickness(0, 0, 0, 10);
         updatePanel.Children.Add(updateCtrlCard);
@@ -542,6 +567,7 @@ internal sealed class SettingsDialog : Window
             _hudExpandedCheck.IsChecked = config.MiniHudExpanded;
             _hideLiveTextCheck.IsChecked = config.HideLiveText;
             _autoUpdateCheck.IsChecked = config.AutoCheckUpdates;
+            _autoDownloadUpdateCheck.IsChecked = config.AutoDownloadUpdates;
             _onlyTextInputsCheck.IsChecked = config.OnlyRecordTextInputs;
             _captureTextCheck.IsChecked = config.CaptureText;
             UpdateSubToggleStates();
@@ -596,6 +622,10 @@ internal sealed class SettingsDialog : Window
         bool autoStart = _autoStartCheck.IsChecked == true;
         _silentBootCheck.IsEnabled = autoStart;
         _silentBootCheck.Opacity = autoStart ? 1.0 : 0.45;
+
+        bool autoCheck = _autoUpdateCheck.IsChecked == true;
+        _autoDownloadUpdateCheck.IsEnabled = autoCheck;
+        _autoDownloadUpdateCheck.Opacity = autoCheck ? 1.0 : 0.45;
     }
 
     private void UpdateModeVisuals()

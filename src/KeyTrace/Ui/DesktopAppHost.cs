@@ -255,7 +255,12 @@ internal static class DesktopAppHost
                     config.AutoCheckUpdates = enabled;
                     SaveConfigSafe(config, baseDir);
                 },
-                onCheckUpdateNow: OpenUpdateDialog,
+                onAutoDownloadUpdatesChanged: enabled =>
+                {
+                    config.AutoDownloadUpdates = enabled;
+                    SaveConfigSafe(config, baseDir);
+                },
+                onCheckUpdateNow: res => OpenUpdateDialog(res),
                 onRestartNow: RestartApp);
             settingsDialog.Closed += (_, _) => settingsDialog = null;
             settingsDialog.Show();
@@ -286,7 +291,7 @@ internal static class DesktopAppHost
             mainWindow.BringToFront();
         }
 
-        void OpenUpdateDialog(Updates.UpdateCheckResult? preloaded = null)
+        void OpenUpdateDialog(Updates.UpdateCheckResult? preloaded = null, string? preloadedInstallerPath = null)
         {
             if (exiting)
             {
@@ -304,7 +309,8 @@ internal static class DesktopAppHost
                     config.IgnoredUpdateVersion = tag;
                     SaveConfigSafe(config, baseDir);
                 },
-                preloadedResult: preloaded);
+                preloadedResult: preloaded,
+                preloadedInstallerPath: preloadedInstallerPath);
             dialog.Show();
         }
 
@@ -430,12 +436,24 @@ internal static class DesktopAppHost
                         !string.Equals(config.IgnoredUpdateVersion, check.Latest.TagName, StringComparison.OrdinalIgnoreCase) &&
                         !string.Equals(promptedTag, check.Latest.TagName, StringComparison.OrdinalIgnoreCase))
                     {
+                        string? downloadedPath = null;
+                        if (config.AutoDownloadUpdates && !string.IsNullOrWhiteSpace(check.Latest.ZipDownloadUrl))
+                        {
+                            (bool ok, string? pkgPath, _) = await Updates.UpdateService.DownloadAndVerifyInstallerAsync(check.Latest, progress: null);
+                            if (exiting || !ok || string.IsNullOrWhiteSpace(pkgPath))
+                            {
+                                continue;
+                            }
+
+                            downloadedPath = pkgPath;
+                        }
+
                         promptedTag = check.Latest.TagName;
                         _ = app.Dispatcher.BeginInvoke(() =>
                         {
                             if (!exiting)
                             {
-                                OpenUpdateDialog(check);
+                                OpenUpdateDialog(check, downloadedPath);
                             }
                         });
                     }
