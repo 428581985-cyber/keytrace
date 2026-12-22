@@ -43,6 +43,8 @@ internal static class UpdateService
     internal static string ActiveReleasesPageUrl => RepoReleasesPageUrl;
 
     internal const string BuiltInChangelog =
+        "v0.5.5\r\n" +
+        "- 大幅优化日常打字流畅度与内存占用：消除 UIA 采样单轮重复读取全文的冗余跨进程调用，改为按键活跃驱动 + 空闲自动休眠退避，并收缩无障碍子树扫描深度与节点上限，彻底解决打字时目标应用光标慢一拍的问题。\r\n\r\n" +
         "v0.5.4\r\n" +
         "- 新增后台自动静默下载更新（默认开启，可在设置页「版本与更新」随时开关）：检测到新版本后后台静默下载并校验安装包，完成后弹窗提示一键「立即安装」，无需等待下载。\r\n" +
         "- 优化 Windows 安装向导：跳过多余的开始菜单文件夹选择页，并补全全部简体中文文案。\r\n\r\n" +

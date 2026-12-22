@@ -19,13 +19,9 @@ namespace KeyTrace.Collect;
 /// </summary>
 internal sealed class UiTextSampler : IDisposable
 {
-    private const int IntervalMs = 150;
-
-    /// <summary>刚切到新控件时的加密采样间隔，抢在用户打字之前把基线立住。</summary>
-    private const int FastIntervalMs = 50;
-
-    /// <summary>切换后加密采样的持续时间。</summary>
-    private const int FastWindowMs = 800;
+    private const int ActiveIntervalMs = 260;
+    private const int IdleIntervalMs = 1200;
+    private const long ActiveWindowMs = 2500;
     private const int StableMs = 300;
     private const int MaxTextLength = 4000;
     private const int MaxCommitLength = 200;
@@ -55,6 +51,8 @@ internal sealed class UiTextSampler : IDisposable
     private volatile bool _stop;
     private volatile bool _isEditableFocus;
     private volatile int _editableFocusPid = -1;
+    private long _lastKeyActivityTick;
+    private IntPtr _lastForegroundHwnd;
 
     private int _lastPid = -1;
     private int[]? _lastRuntimeId;
@@ -63,7 +61,6 @@ internal sealed class UiTextSampler : IDisposable
     private string _pendingText = string.Empty;
     private DateTime _seenAt = DateTime.MinValue;
     private DateTime _pendingSince = DateTime.MinValue;
-    private DateTime _fastUntil = DateTime.MinValue;
     private AutomationElement? _cachedElement;
     private int _cachedPid = -1;
 
@@ -161,6 +158,12 @@ internal sealed class UiTextSampler : IDisposable
         }
     }
 
+    /// <summary>由 RawInputCollector 在真实按键时调用（零锁），通知采样器当前处于打字活跃期。</summary>
+    public void NotifyKeyActivity()
+    {
+        Volatile.Write(ref _lastKeyActivityTick, Environment.TickCount64);
+    }
+
     public void Start()
     {
         Trace("sampler start");
@@ -173,11 +176,25 @@ internal sealed class UiTextSampler : IDisposable
 
         while (!_stop)
         {
-            Thread.Sleep(DateTime.UtcNow < _fastUntil ? FastIntervalMs : IntervalMs);
+            long lastKeyTick = Volatile.Read(ref _lastKeyActivityTick);
+            long nowTick = Environment.TickCount64;
+            bool isTypingActive = lastKeyTick > 0 && (nowTick - lastKeyTick) < ActiveWindowMs;
+            bool hasPending = _pendingText.Length > 0 || !string.Equals(_seenText, _confirmedText, StringComparison.Ordinal);
+
+            Thread.Sleep(isTypingActive || hasPending ? ActiveIntervalMs : IdleIntervalMs);
 
             if (_isPaused())
             {
                 Reset();
+                continue;
+            }
+
+            // 空闲且无待确认文本时，仅在前台窗口切换时刷新一次焦点状态，不再反复跨进程读全文
+            IntPtr fgHwnd = KeyTrace.Interop.NativeMethods.GetForegroundWindow();
+            bool fgChanged = fgHwnd != _lastForegroundHwnd;
+            _lastForegroundHwnd = fgHwnd;
+            if (!isTypingActive && !hasPending && !fgChanged)
+            {
                 continue;
             }
 
@@ -236,17 +253,10 @@ internal sealed class UiTextSampler : IDisposable
             return;
         }
 
-        AutomationElement? target = ResolveTextElement(focused, pid);
-        if (target is null)
+        AutomationElement? target = ResolveTextElement(focused, pid, out string? text);
+        if (target is null || text is null)
         {
             Trace($"no text element in {exe}");
-            Reset();
-            return;
-        }
-
-        string? text = ReadText(target);
-        if (text is null)
-        {
             Reset();
             return;
         }
@@ -274,7 +284,6 @@ internal sealed class UiTextSampler : IDisposable
             }
             // 换控件/换应用/同进程切输入框：直接立基线，不把旧输入框与新输入框的差分当成一次输入
             Trace($"baseline {exe} pid={pid} len={text.Length}");
-            _fastUntil = DateTime.UtcNow.AddMilliseconds(FastWindowMs);
             _lastPid = pid;
             _lastRuntimeId = runtimeId;
             _seenText = text;
@@ -360,9 +369,10 @@ internal sealed class UiTextSampler : IDisposable
     /// Chromium 的可访问性树是惰性构建的，第一次请求可能什么都拿不到，所以找到后缓存，
     /// 没找到就下一轮再试。
     /// </summary>
-    private AutomationElement? ResolveTextElement(AutomationElement focused, int pid)
+    private AutomationElement? ResolveTextElement(AutomationElement focused, int pid, out string? text)
     {
-        if (ReadText(focused) is not null)
+        text = ReadText(focused);
+        if (text is not null)
         {
             return focused;
         }
@@ -371,7 +381,8 @@ internal sealed class UiTextSampler : IDisposable
         {
             try
             {
-                if (ReadText(_cachedElement) is not null)
+                text = ReadText(_cachedElement);
+                if (text is not null)
                 {
                     return _cachedElement;
                 }
@@ -383,14 +394,13 @@ internal sealed class UiTextSampler : IDisposable
         }
 
         // 上一个进程里搜不到，就别每轮都全树遍历了。
-        // WorkBuddy、微信这类不暴露文字的程序，遍历一次是 300 个 UIA 节点，
-        // 每个节点都是 COM 对象——每 150ms 走一遍，内存一天能涨到几个 GB。
+        // WorkBuddy、微信这类不暴露文字的程序，遍历过多 UIA 节点会阻塞对方 UI 线程并膨胀内存。
         if (DateTime.UtcNow < _retryAfter)
         {
             return null;
         }
 
-        AutomationElement? found = SearchForTextElement(focused);
+        AutomationElement? found = SearchForTextElement(focused, out text);
         if (found is not null)
         {
             Trace($"found text element in {NameOf(pid)}");
@@ -422,22 +432,22 @@ internal sealed class UiTextSampler : IDisposable
 
         if (found is null)
         {
-            // 退避：500ms 起，每次翻倍，上限 10s。读得到文字的程序第一次就成功，
-            // 走不到这里；只有真的读不到的才会被压到 10 秒一次。
+            // 退避：1s 起，每次翻倍，上限 15s。
             _missCount++;
-            int delayMs = Math.Min(500 << Math.Min(_missCount - 1, 5), 10_000);
+            int delayMs = Math.Min(1000 << Math.Min(_missCount - 1, 4), 15_000);
             _retryAfter = DateTime.UtcNow.AddMilliseconds(delayMs);
         }
 
         return found;
     }
 
-    /// <summary>广度优先往下找，节点数和层数都封顶，避免在 UI 复杂的程序上卡住采样线程。</summary>
-    private static AutomationElement? SearchForTextElement(AutomationElement start)
+    /// <summary>广度优先往下找，严格控制节点数和层数，避免阻塞目标应用 UI 线程。</summary>
+    private static AutomationElement? SearchForTextElement(AutomationElement start, out string? foundText)
     {
-        const int maxDepth = 4;
-        const int maxNodes = 300;
+        const int maxDepth = 3;
+        const int maxNodes = 48;
 
+        foundText = null;
         Queue<(AutomationElement Element, int Depth)> queue = new();
         queue.Enqueue((start, 0));
         int visited = 0;
@@ -447,9 +457,14 @@ internal sealed class UiTextSampler : IDisposable
             (AutomationElement element, int depth) = queue.Dequeue();
             visited++;
 
-            if (depth > 0 && ReadText(element) is not null)
+            if (depth > 0)
             {
-                return element;
+                string? t = ReadText(element);
+                if (t is not null)
+                {
+                    foundText = t;
+                    return element;
+                }
             }
 
             if (depth >= maxDepth)
