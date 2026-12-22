@@ -43,6 +43,9 @@ internal static class UpdateService
     internal static string ActiveReleasesPageUrl => RepoReleasesPageUrl;
 
     internal const string BuiltInChangelog =
+        "v0.6.0\r\n" +
+        "- 全面升级「零明文隐私架构」：内存实时完成错键与中英文识别后即刻丢弃原文，硬盘 ~/.keytrace 绝不落盘任何打字明文。\r\n" +
+        "- 本机桥接彻底下线原始日志读取接口，改为仅在桌面端本地聚合后向 app.keytrace.me 输出脱敏键位统计（/v1/summary 与 /v1/sync），浏览器 F12 抓包也看不到任何一句打字原文。\r\n\r\n" +
         "v0.5.5\r\n" +
         "- 大幅优化日常打字流畅度与内存占用：消除 UIA 采样单轮重复读取全文的冗余跨进程调用，改为按键活跃驱动 + 空闲自动休眠退避，并收缩无障碍子树扫描深度与节点上限，彻底解决打字时目标应用光标慢一拍的问题。\r\n\r\n" +
         "v0.5.4\r\n" +

@@ -231,10 +231,19 @@ internal sealed class SettingsDialog : Window
 
         _captureTextCheck = new CheckBox
         {
-            Content = "采集文本上下文用于错键归因",
+            Content = "内存实时识别错键与中英文（绝不落盘明文）",
             IsChecked = config.CaptureText,
         };
         WireCheck(_captureTextCheck, onCaptureTextChanged);
+
+        TextBlock privacyGuarantee = new()
+        {
+            Text = "零明文隐私架构：硬盘不保存任何打字原文，本机桥接仅向练习页输出脱敏键位统计，云端零上传。",
+            FontSize = 11.5,
+            Foreground = DarkTheme.GreenBrush,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 6, 0, 0),
+        };
 
         TextBlock exclTitle = new()
         {
@@ -334,7 +343,7 @@ internal sealed class SettingsDialog : Window
         StackPanel privacyPanel = new();
         privacyPanel.Children.Add(SectionTitle("录制与隐私"));
         Border captureCard = DarkTheme.CreateCard(
-            BuildStack(_onlyTextInputsCheck, _captureTextCheck),
+            BuildStack(_onlyTextInputsCheck, _captureTextCheck, privacyGuarantee),
             new Thickness(16, 12, 16, 12));
         captureCard.Margin = new Thickness(0, 0, 0, 10);
         privacyPanel.Children.Add(captureCard);

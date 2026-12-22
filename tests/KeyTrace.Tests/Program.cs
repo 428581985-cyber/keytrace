@@ -1429,27 +1429,43 @@ internal static class Program
             True("Bridge health", h.GetProperty("ok").GetBoolean() && h.GetProperty("paused").GetBoolean()
                 && !h.GetProperty("active").GetBoolean() && h.GetProperty("lastEventTs").GetInt64() == 123
                 && h.GetProperty("todayBytes").GetInt64() == 3 && h.GetProperty("daysAvailable").GetInt32() == 2
+                && h.GetProperty("privacyMode").GetString() == "zero-plaintext"
                 && h.GetProperty("port").ToString() == server.Port.ToString() && h.GetProperty("version").GetString() == UpdateService.GetDesktopVersion());
-            using var listing = JsonDocument.Parse(await client.GetStringAsync("days"));
-            var days = listing.RootElement.GetProperty("days");
-            True("Sorted and deduplicated days", days.GetArrayLength() == 2 && days[0].GetProperty("gzip").GetBoolean()
-                && days[1].GetProperty("date").GetString() == today && days[1].GetProperty("size").GetInt64() == 3);
-            Eq("Read active file", "{}\n", await client.GetStringAsync("day/" + today));
-            Eq("Read archive", "archive\n", await client.GetStringAsync("day/2000-01-01"));
+
+            // 零明文隐私架构：旧原始日志接口 /v1/days 与 /v1/day/{date} 已彻底下线返回 404
+            using var removedDays = await client.GetAsync("days");
+            True("Removed /v1/days returns 404", (int)removedDays.StatusCode == 404);
+            using var removedDay = await client.GetAsync("day/" + today);
+            True("Removed /v1/day returns 404", (int)removedDay.StatusCode == 404);
+            False("No wildcard CORS for untrusted origin", removedDay.Headers.Contains("Access-Control-Allow-Origin"));
+
+            // 验证 /v1/summary 与 /v1/sync 返回合法脱敏聚合 JSON 且不含原文
+            using var summaryResp = await client.GetAsync("summary?days=14");
+            string summaryText = await summaryResp.Content.ReadAsStringAsync();
+            if (!summaryResp.IsSuccessStatusCode) throw new Exception($"summary {(int)summaryResp.StatusCode}: {summaryText}");
+            using var summaryDoc = JsonDocument.Parse(summaryText);
+            var s = summaryDoc.RootElement;
+            True("Summary has status/today/overall", s.TryGetProperty("status", out _) && s.TryGetProperty("today", out _) && s.TryGetProperty("overall", out _));
+            True("Summary recentCommits always empty", s.GetProperty("recentCommits").GetArrayLength() == 0);
+            True("Summary recentCorrections always empty", s.GetProperty("recentCorrections").GetArrayLength() == 0);
+            False("Summary never leaks archive text", summaryText.Contains("archive", StringComparison.Ordinal));
+
+            string syncText = await client.GetStringAsync("sync?since=0");
+            using var syncDoc = JsonDocument.Parse(syncText);
+            True("Sync returns syncVersion 7", syncDoc.RootElement.GetProperty("syncVersion").GetInt32() == 7);
+
+            // 验证零明文 KeyEvent 落盘不含 text 字段
+            KeyEvent diskCommit = new() { Ts = 1000, Mono = 10, Ev = "commit", Text = null, Src = "stat", Keys = 4, ZhChars = 2, EnChars = 0, SymChars = 0, Pid = 1, Exe = "app.exe", Sid = "s1" };
+            string serializedCommit = diskCommit.ToJsonLine();
+            False("Zero-plaintext commit omits text", serializedCommit.Contains("\"text\"", StringComparison.Ordinal));
+            True("Zero-plaintext commit keeps zhChars", serializedCommit.Contains("\"zhChars\":2", StringComparison.Ordinal));
+
             using var options = new HttpRequestMessage(HttpMethod.Options, "health");
             options.Headers.Add("Origin", "https://app.keytrace.me");
             using var preflight = await client.SendAsync(options);
             True("OPTIONS", (int)preflight.StatusCode == 204);
             Eq("CORS", "https://app.keytrace.me", preflight.Headers.GetValues("Access-Control-Allow-Origin").Single());
             Eq("PNA", "true", preflight.Headers.GetValues("Access-Control-Allow-Private-Network").Single());
-            foreach (string invalid in new[] { "bad-date", "2026-1-02", "..%2Fsecret", today + "/extra" })
-            {
-                using var error = await client.GetAsync("day/" + invalid);
-                True("Invalid day " + invalid, (int)error.StatusCode == 400);
-                False("No wildcard CORS for untrusted origin", error.Headers.Contains("Access-Control-Allow-Origin"));
-            }
-            using var missing = await client.GetAsync("day/1999-01-01");
-            True("Missing day", (int)missing.StatusCode == 404);
             server.Dispose();
             False("Bridge stopped", server.IsRunning);
         }

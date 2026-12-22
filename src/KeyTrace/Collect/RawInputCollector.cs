@@ -464,9 +464,10 @@ internal sealed class RawInputCollector : IDisposable
             }
         }
 
-        KeyEvent ev = new()
+        long nowTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        KeyEvent inMemoryEvent = new()
         {
-            Ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            Ts = nowTs,
             Mono = mono,
             Ev = eventName,
             Text = text,
@@ -477,9 +478,54 @@ internal sealed class RawInputCollector : IDisposable
             Sid = sid,
         };
 
-        _writer.Write(ev.ToJsonLine(), today);
-        EventCount++;
-        EventRecorded?.Invoke(ev);
+        // 零明文落盘：comp 仅用于内存实时 HUD 归因，不落盘；commit 只落盘纯数字字数统计，绝不保存任何明文
+        if (eventName == "commit")
+        {
+            (int zhChars, int enChars, int symChars) = CountCommitChars(text);
+            KeyEvent diskEvent = new()
+            {
+                Ts = nowTs,
+                Mono = mono,
+                Ev = "commit",
+                Text = null,
+                Src = "stat",
+                Keys = keys,
+                ZhChars = zhChars,
+                EnChars = enChars,
+                SymChars = symChars,
+                Pid = pid,
+                Exe = exe,
+                Sid = sid,
+            };
+            _writer.Write(diskEvent.ToJsonLine(), today);
+            EventCount++;
+        }
+
+        EventRecorded?.Invoke(inMemoryEvent);
+    }
+
+    internal static (int ZhChars, int EnChars, int SymChars) CountCommitChars(string text)
+    {
+        int zh = 0;
+        int en = 0;
+        int sym = 0;
+        foreach (char ch in text)
+        {
+            if (ch is >= '\u3400' and <= '\u9FFF')
+            {
+                zh++;
+            }
+            else if ((ch is >= 'a' and <= 'z') || (ch is >= 'A' and <= 'Z') || (ch is >= '0' and <= '9'))
+            {
+                en++;
+            }
+            else if (ch is >= '!' and <= '~')
+            {
+                sym++;
+            }
+        }
+
+        return (zh, en, sym);
     }
 
     private void Record(NativeMethods.RAWKEYBOARD kb)

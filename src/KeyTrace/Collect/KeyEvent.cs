@@ -36,6 +36,9 @@ internal sealed class KeyEvent
     /// 归因层据此把这些 commit 排除在"打错"统计之外。
     /// </summary>
     public int? Keys { get; init; }
+    public int? ZhChars { get; init; }
+    public int? EnChars { get; init; }
+    public int? SymChars { get; init; }
 
     public string ToJsonLine()
     {
@@ -64,6 +67,26 @@ internal sealed class KeyEvent
             if (Keys is not null)
             {
                 sb.Append(",\"keys\":").Append(Keys.Value.ToString(CultureInfo.InvariantCulture));
+            }
+        }
+        else if (Ev == "commit")
+        {
+            sb.Append(",\"src\":").Append(Quote(Src ?? "stat"));
+            if (Keys is not null)
+            {
+                sb.Append(",\"keys\":").Append(Keys.Value.ToString(CultureInfo.InvariantCulture));
+            }
+            if (ZhChars is > 0)
+            {
+                sb.Append(",\"zhChars\":").Append(ZhChars.Value.ToString(CultureInfo.InvariantCulture));
+            }
+            if (EnChars is > 0)
+            {
+                sb.Append(",\"enChars\":").Append(EnChars.Value.ToString(CultureInfo.InvariantCulture));
+            }
+            if (SymChars is > 0)
+            {
+                sb.Append(",\"symChars\":").Append(SymChars.Value.ToString(CultureInfo.InvariantCulture));
             }
         }
 

@@ -21,7 +21,10 @@ internal readonly record struct EventRecord(
     string Sid,
     string? Text,
     string? Src,
-    int? Keys)
+    int? Keys,
+    int? ZhChars = null,
+    int? EnChars = null,
+    int? SymChars = null)
 {
     public const int SupportedVersion = 1;
 
@@ -56,7 +59,10 @@ internal readonly record struct EventRecord(
                 Sid: Str(root, "sid") ?? string.Empty,
                 Text: Str(root, "text"),
                 Src: Str(root, "src"),
-                Keys: Int(root, "keys"));
+                Keys: Int(root, "keys"),
+                ZhChars: Int(root, "zhChars"),
+                EnChars: Int(root, "enChars"),
+                SymChars: Int(root, "symChars"));
 
             return record.Version == SupportedVersion && record.Ev.Length > 0;
         }
@@ -212,19 +218,26 @@ internal static class EventLog
 
     private static IEnumerable<string> ReadLines(string path)
     {
-        if (path.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
+        try
         {
-            using FileStream file = File.OpenRead(path);
-            using GZipStream gzip = new(file, CompressionMode.Decompress);
-            using StreamReader reader = new(gzip, System.Text.Encoding.UTF8);
-            return ReadAll(reader);
-        }
+            if (path.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
+            {
+                using FileStream file = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using GZipStream gzip = new(file, CompressionMode.Decompress);
+                using StreamReader reader = new(gzip, System.Text.Encoding.UTF8);
+                return ReadAll(reader);
+            }
 
-        // 必须允许写入共享：常驻进程正按追加模式写着当天的文件，
-        // 用 File.ReadLines 会因为共享模式不匹配直接抛 IOException。
-        using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        using StreamReader text = new(stream, System.Text.Encoding.UTF8);
-        return ReadAll(text);
+            // 必须允许写入共享：常驻进程正按追加模式写着当天的文件，
+            // 用 File.ReadLines 会因为共享模式不匹配直接抛 IOException。
+            using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using StreamReader text = new(stream, System.Text.Encoding.UTF8);
+            return ReadAll(text);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
     }
 
     private static List<string> ReadAll(StreamReader reader)
