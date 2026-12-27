@@ -519,6 +519,25 @@ internal sealed class Attributor
             app.Keystrokes++;
             _r.Totals.Keystrokes++;
 
+            // 1) 中文输入法候选翻页/选词键（无 Shift 的 -/=、1-9，以及 comp 窗口内的 ,/.、[/]）：
+            //    属于选词操作而非打字速度样本，不计入单键 IKI、不污染词缓冲与下一键间隔。
+            if (IsImeCandidatePagingKey(e))
+            {
+                _previousMono = 0;
+                _previousVk = e.Vk;
+                return;
+            }
+
+            // 2) 非打字控制/导航键（方向键、Home/End、PageUp/Down、Esc、CapsLock、Insert、PrintScreen、Tab、功能键）：
+            //    不计入单键 IKI，直接结束当前词并重置间隔基线，避免导航停顿污染相邻字母速度。
+            if (IsNonTypingControlKey(e.Vk))
+            {
+                CloseWord(e.Mono);
+                _previousMono = 0;
+                _previousVk = e.Vk;
+                return;
+            }
+
             long? iki = _previousMono > 0 && e.Mono > _previousMono ? e.Mono - _previousMono : null;
             if (iki is > 0)
             {
@@ -559,6 +578,56 @@ internal sealed class Attributor
 
             _previousMono = e.Mono;
             _previousVk = e.Vk;
+        }
+
+        private static bool IsNonTypingControlKey(int vk)
+        {
+            KeyRole role = KeyCatalog.Role(vk);
+            if (role is KeyRole.Navigate or KeyRole.Function or KeyRole.Tab)
+            {
+                return true;
+            }
+
+            // Esc (27), CapsLock (20), PrintScreen (44), Insert (45)
+            return vk is 20 or 27 or 44 or 45;
+        }
+
+        private bool IsImeCandidatePagingKey(EventRecord e)
+        {
+            if (e.HasShift)
+            {
+                return false;
+            }
+
+            bool isPagingOrDigit = e.Vk is 187 or 189 or (>= 49 and <= 57);
+            bool isCompOnlyPaging = e.Vk is 188 or 190 or 219 or 221;
+            if (!isPagingOrDigit && !isCompOnlyPaging)
+            {
+                return false;
+            }
+
+            // 1) 近期有 IME 组字事件（最直接信号）
+            if (_compMono is long compMono && e.Mono - compMono <= _opt.CompWindowMs)
+            {
+                return true;
+            }
+
+            if (isCompOnlyPaging)
+            {
+                return false;
+            }
+
+            // 2) 当前词缓冲里有刚敲入的纯拼音字母，且近期有中文上屏上下文
+            if (_open is { Slots.Count: > 0 } word &&
+                word.Sid == e.Sid &&
+                _lastCjkCommitMono is long cjkMono &&
+                e.Mono - cjkMono <= 15_000 &&
+                word.Slots.All(s => IsAsciiLetter(s.Char)))
+            {
+                return true;
+            }
+
+            return false;
         }
 
         private void AppendSlot(EventRecord e, char ch)

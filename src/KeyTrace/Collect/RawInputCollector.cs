@@ -365,6 +365,20 @@ internal sealed class RawInputCollector : IDisposable
         }
     }
 
+    private long _lastFullscreenCheckMono = -1000;
+    private bool _cachedFullscreen;
+
+    private bool IsFullscreenForegroundCached(long mono)
+    {
+        if (mono - _lastFullscreenCheckMono >= 250)
+        {
+            _lastFullscreenCheckMono = mono;
+            _cachedFullscreen = FullscreenDetector.IsFullscreenForeground(_hwnd);
+        }
+
+        return _cachedFullscreen;
+    }
+
     private void HandleRawInput(IntPtr lParam)
     {
         uint headerSize = (uint)Marshal.SizeOf<NativeMethods.RAWINPUTHEADER>();
@@ -549,8 +563,8 @@ internal sealed class RawInputCollector : IDisposable
 
         (uint pid, string exe) = _foreground.Current();
 
-        // 排除名单里的程序（密码管理器、网银等）连键码都不记
-        if (_exclusions.IsExcluded(exe))
+        // 排除名单里的程序（密码管理器、网银等）与密码输入框连键码都不记
+        if (_exclusions.IsExcluded(exe) || _sampler.IsPasswordFocusedFor((int)pid))
         {
             return;
         }
@@ -570,17 +584,24 @@ internal sealed class RawInputCollector : IDisposable
             }
         }
 
-        if (!isUp && !isRepeat)
+        // 长按自动连发（如长按 Backspace / 空格 / 方向键）：不记录为真实敲击，防止 30ms 连发拉爆 WPM 与污染单键速度
+        if (!isUp && isRepeat)
+        {
+            return;
+        }
+
+        if (!isUp)
         {
             _sampler.NotifyKeyActivity();
         }
 
         // 第一层：彻底过滤所有 Ctrl/Alt/Win 组合快捷键、纯修饰键及功能键/媒体键
-        // 第二层：仅在文本输入场景（Edit / 可编辑文档 / 编辑器与终端）做完整录制分析
+        // 第二层：仅在非全屏独占的文本输入场景（Edit / 可编辑文档 / 编辑器与终端）做完整录制分析
         // 被过滤的非修饰真实按下按键仍记为轻量 "kc" 计数事件，只累加今日击键与分时段统计，不做打字分析
         bool filteredByShortcut = !ShouldRecordKeyEvent(kb.VKey, mods);
-        bool filteredByScene = !filteredByShortcut && _onlyRecordTextInputs && !_sampler.IsEditableTextFocusedFor((int)pid, exe);
-        if (filteredByShortcut || filteredByScene)
+        bool filteredByFullscreen = !filteredByShortcut && IsFullscreenForegroundCached(mono);
+        bool filteredByScene = !filteredByShortcut && !filteredByFullscreen && _onlyRecordTextInputs && !_sampler.IsEditableTextFocusedFor((int)pid, exe);
+        if (filteredByShortcut || filteredByFullscreen || filteredByScene)
         {
             if (!isUp && !isRepeat && !KeyCatalog.IsModifier(kb.VKey))
             {

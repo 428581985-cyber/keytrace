@@ -35,6 +35,7 @@ internal sealed class TaskbarHudWindow : Window
     private double _dragStartOffsetX;
     private bool _isHover;
     private long _lastPositionTick;
+    private bool _reassertingTopmost;
 
     public TaskbarHudWindow(double savedOffsetX, bool canTogglePause)
     {
@@ -237,9 +238,55 @@ internal sealed class TaskbarHudWindow : Window
             long ex = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
             ex |= NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TOOLWINDOW;
             NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(ex));
+
+            if (HwndSource.FromHwnd(hwnd) is HwndSource source)
+            {
+                source.AddHook(WndProcHook);
+            }
         }
 
         SyncTaskbarPosition(force: true);
+    }
+
+    private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        // 当点击任务栏或托盘导致 Shell_TrayWnd 被提到 Z-order 最前时，
+        // 立刻把自己拉回任务栏上方，避免出现“点击任务栏后状态条消失”的闪烁。
+        if (msg == NativeMethods.WM_WINDOWPOSCHANGED && !_reassertingTopmost && IsVisible && Opacity > 0)
+        {
+            IntPtr trayHwnd = NativeMethods.FindWindow("Shell_TrayWnd", null);
+            if (trayHwnd != IntPtr.Zero && !IsAboveWindow(hwnd, trayHwnd))
+            {
+                EnsureTopmost(hwnd);
+            }
+        }
+
+        return IntPtr.Zero;
+    }
+
+    private void EnsureTopmost(IntPtr selfHwnd)
+    {
+        if (selfHwnd == IntPtr.Zero || _reassertingTopmost)
+        {
+            return;
+        }
+
+        _reassertingTopmost = true;
+        try
+        {
+            NativeMethods.SetWindowPos(
+                selfHwnd,
+                NativeMethods.HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_SHOWWINDOW);
+        }
+        finally
+        {
+            _reassertingTopmost = false;
+        }
     }
 
     private void UpdateShellVisual()
@@ -264,21 +311,29 @@ internal sealed class TaskbarHudWindow : Window
         }
 
         long now = Environment.TickCount64;
-        if (!force && now - _lastPositionTick < 500)
+        if (!force && now - _lastPositionTick < 200)
         {
             return;
         }
 
         _lastPositionTick = now;
 
+        // Win+D（显示桌面）等操作可能把浮窗最小化，自动拉回正常态。
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+
         IntPtr trayHwnd = NativeMethods.FindWindow("Shell_TrayWnd", null);
-        if (trayHwnd == IntPtr.Zero || !NativeMethods.GetWindowRect(trayHwnd, out NativeMethods.RECT trayRect))
+        if (trayHwnd == IntPtr.Zero ||
+            !NativeMethods.IsWindowVisible(trayHwnd) ||
+            !NativeMethods.GetWindowRect(trayHwnd, out NativeMethods.RECT trayRect))
         {
             return;
         }
 
         IntPtr selfHwnd = new WindowInteropHelper(this).Handle;
-        if (IsFullscreenForeground(selfHwnd, trayHwnd))
+        if (FullscreenDetector.IsFullscreenForeground(selfHwnd, trayHwnd))
         {
             if (Opacity > 0)
             {
@@ -332,37 +387,33 @@ internal sealed class TaskbarHudWindow : Window
             }
         }
 
-        if (selfHwnd != IntPtr.Zero)
+        if (selfHwnd != IntPtr.Zero && (force || !IsAboveWindow(selfHwnd, trayHwnd)))
         {
-            NativeMethods.SetWindowPos(
-                selfHwnd,
-                NativeMethods.HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE);
+            EnsureTopmost(selfHwnd);
         }
     }
 
-    private static bool IsFullscreenForeground(IntPtr selfHwnd, IntPtr trayHwnd)
+    /// <summary>
+    /// 检查 selfHwnd 在 Z-order 上是否位于 targetHwnd 之上（沿着 GW_HWNDPREV 向上找最多 24 层）。
+    /// </summary>
+    private static bool IsAboveWindow(IntPtr selfHwnd, IntPtr targetHwnd)
     {
-        IntPtr fg = NativeMethods.GetForegroundWindow();
-        if (fg == IntPtr.Zero || fg == selfHwnd || fg == trayHwnd)
+        IntPtr cur = targetHwnd;
+        for (int i = 0; i < 24; i++)
         {
-            return false;
+            cur = NativeMethods.GetWindow(cur, NativeMethods.GW_HWNDPREV);
+            if (cur == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            if (cur == selfHwnd)
+            {
+                return true;
+            }
         }
 
-        if (!NativeMethods.GetWindowRect(fg, out NativeMethods.RECT r))
-        {
-            return false;
-        }
-
-        int screenW = System.Windows.Forms.Screen.PrimaryScreen?.Bounds.Width ?? 0;
-        int screenH = System.Windows.Forms.Screen.PrimaryScreen?.Bounds.Height ?? 0;
-        return screenW > 0 && screenH > 0 &&
-               r.Left <= 0 && r.Top <= 0 &&
-               r.Right >= screenW && r.Bottom >= screenH;
+        return false;
     }
 
     private void OnMouseDown(object sender, MouseButtonEventArgs e)

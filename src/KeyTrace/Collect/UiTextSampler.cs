@@ -50,6 +50,7 @@ internal sealed class UiTextSampler : IDisposable
     private readonly Thread _thread;
     private volatile bool _stop;
     private volatile bool _isEditableFocus;
+    private volatile bool _isPasswordFocus;
     private volatile int _editableFocusPid = -1;
     private long _lastKeyActivityTick;
     private IntPtr _lastForegroundHwnd;
@@ -94,9 +95,18 @@ internal sealed class UiTextSampler : IDisposable
         };
     }
 
+    /// <summary>零阻塞读取最近一次 UIA 焦点采样结果，判断当前前台是否聚焦在密码输入框中。</summary>
+    public bool IsPasswordFocusedFor(int pid) =>
+        _editableFocusPid == pid && _isPasswordFocus;
+
     /// <summary>零阻塞读取最近一次 UIA 焦点采样结果，判断当前前台是否处于文本输入场景。</summary>
     public bool IsEditableTextFocusedFor(int pid, string exe)
     {
+        if (_editableFocusPid == pid && _isPasswordFocus)
+        {
+            return false;
+        }
+
         if (AlwaysTypingExes.Contains(exe))
         {
             return true;
@@ -231,6 +241,26 @@ internal sealed class UiTextSampler : IDisposable
 
         if (_exclusions.IsExcluded(exe))
         {
+            _isPasswordFocus = false;
+            _isEditableFocus = false;
+            _editableFocusPid = pid;
+            Reset();
+            return;
+        }
+
+        bool isPassword = false;
+        try
+        {
+            isPassword = focused.Current.IsPassword;
+        }
+        catch
+        {
+            isPassword = false;
+        }
+
+        _isPasswordFocus = isPassword;
+        if (isPassword)
+        {
             _isEditableFocus = false;
             _editableFocusPid = pid;
             Reset();
@@ -242,12 +272,6 @@ internal sealed class UiTextSampler : IDisposable
         _editableFocusPid = pid;
 
         if (!editable || _isTextCapturePaused())
-        {
-            Reset();
-            return;
-        }
-
-        if (focused.Current.IsPassword)
         {
             Reset();
             return;

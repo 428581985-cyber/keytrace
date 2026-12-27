@@ -71,6 +71,13 @@ internal sealed class LiveTelemetry
     private const int MaxWordBufferChars = 32;
     private const int MaxFeedItems = 80;
     private const int VkBackspace = 8;
+    private const int VkOemPlus = 187;
+    private const int VkOemComma = 188;
+    private const int VkOemMinus = 189;
+    private const int VkOemPeriod = 190;
+    private const int VkOemOpenBrackets = 219;
+    private const int VkOemCloseBrackets = 221;
+    private const long ImePagingWindowMs = 3_500;
 
     private static readonly Lazy<Dictionary<char, List<(string Syllable, string Code)>>> HanziByChar =
         new(BuildHanziLookup);
@@ -317,14 +324,19 @@ internal sealed class LiveTelemetry
                 _liveKeyTimestamps.Add(effectiveTs);
                 _sessionKeystrokes++;
 
-                if (IsSpeedKey(vk))
+                bool isImePaging = IsImeCandidatePagingKey(vk, mods, effectiveTs, sid);
+                if (!isImePaging && IsSpeedKey(vk))
                 {
                     _windowTimestamps.Add(effectiveTs);
                 }
 
                 PruneWindow(effectiveTs);
 
-                TrackCorrection(effectiveTs, vk, mods, exe, sid);
+                if (!isImePaging)
+                {
+                    TrackCorrection(effectiveTs, vk, mods, exe, sid);
+                }
+
                 return;
             }
 
@@ -1067,8 +1079,67 @@ internal sealed class LiveTelemetry
         }
     }
 
+    private bool IsImeCandidatePagingKey(int vk, int mods, long effectiveTs, string sid)
+    {
+        // Shift 组合键（如 _ + < > { } ! @ #）不是候选词操作键
+        if ((mods & 0b0001) != 0)
+        {
+            return false;
+        }
+
+        bool isPagingOrDigit = vk is VkOemMinus or VkOemPlus or (>= 49 and <= 57);
+        bool isCompOnlyPaging = vk is VkOemComma or VkOemPeriod or VkOemOpenBrackets or VkOemCloseBrackets;
+        if (!isPagingOrDigit && !isCompOnlyPaging)
+        {
+            return false;
+        }
+
+        // 1) 正在中文组字窗口内（有近期 comp）：-/= 翻页、1-9 选词、,/. 翻页、[/] 以词定字均不计入打字速度
+        if (_lastCompTs is long compTs && _lastCompSid == sid && effectiveTs - compTs <= ImePagingWindowMs)
+        {
+            return true;
+        }
+
+        // ,/. 和 [/] 仅在明确 comp 组字窗口内排除，避免误伤正常中文标点与括号输入
+        if (isCompOnlyPaging)
+        {
+            return false;
+        }
+
+        // 2) 当前处于中文输入上下文（刚输入完拼音字母或刚上屏中文，在选词/翻页）
+        bool hasChineseContext = IsChineseIme(_currentIme)
+            || (_lastCommit is { IsChinese: true } lc && lc.Sid == sid && effectiveTs - lc.Ts <= 15_000);
+        if (hasChineseContext &&
+            _wordSid == sid &&
+            _wordChars.Length > 0 &&
+            _lastTypingKeyTs is long lastTypingTs &&
+            effectiveTs - lastTypingTs <= ImePagingWindowMs)
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsChineseIme(string? ime)
+    {
+        if (string.IsNullOrWhiteSpace(ime))
+        {
+            return false;
+        }
+
+        return ime.Contains("zh", StringComparison.OrdinalIgnoreCase)
+            || ime.Contains("chinese", StringComparison.OrdinalIgnoreCase)
+            || ime.Contains("pinyin", StringComparison.OrdinalIgnoreCase)
+            || ime.Contains("sogou", StringComparison.OrdinalIgnoreCase)
+            || ime.Contains("rime", StringComparison.OrdinalIgnoreCase)
+            || ime.Contains("wubi", StringComparison.OrdinalIgnoreCase)
+            || ime.Contains("微软拼音", StringComparison.OrdinalIgnoreCase)
+            || ime.Contains("中文", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static bool IsSpeedKey(int vk) =>
-        KeyCatalog.Role(vk) is KeyRole.Letter or KeyRole.Digit or KeyRole.Symbol or KeyRole.Space or KeyRole.Enter;
+        KeyCatalog.Role(vk) is KeyRole.Letter or KeyRole.Digit or KeyRole.Symbol or KeyRole.Space;
 
     private void PruneWindow(long now)
     {

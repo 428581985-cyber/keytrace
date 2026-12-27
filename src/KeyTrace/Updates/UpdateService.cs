@@ -43,6 +43,9 @@ internal static class UpdateService
     internal static string ActiveReleasesPageUrl => RepoReleasesPageUrl;
 
     internal const string BuiltInChangelog =
+        "v0.6.1\r\n" +
+        "- 修复任务栏状态条偶尔消失的问题：排除桌面/开始菜单等系统窗口的全屏误判，挂载窗口层级保护防止被任务栏盖住，并支持 Win+D 自动恢复。\r\n" +
+        "- 新增 5 类非打字场景隔离：自动过滤长按连发、中文候选词翻页与选词键（-/=、1-9、组字期 ,/./[/]）、密码输入框、全屏独占应用（如游戏/全屏视频）以及方向键/Esc/CapsLock/Enter 等非打字控制键，让实时 WPM 与弱键速度更准确。\r\n\r\n" +
         "v0.6.0\r\n" +
         "- 全面升级「零明文隐私架构」：内存实时完成错键与中英文识别后即刻丢弃原文，硬盘 ~/.keytrace 绝不落盘任何打字明文。\r\n" +
         "- 本机桥接彻底下线原始日志读取接口，改为仅在桌面端本地聚合后向 app.keytrace.me 输出脱敏键位统计（/v1/summary 与 /v1/sync），浏览器 F12 抓包也看不到任何一句打字原文。\r\n\r\n" +
