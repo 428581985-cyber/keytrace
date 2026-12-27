@@ -24,7 +24,7 @@
 > [!TIP]
 > **零门槛快速上手：**
 > - **直接练习（全平台浏览器）**：打开 **[app.keytrace.me](https://app.keytrace.me)** 即可免登录开始自适应打字练习，无需安装任何软件。
-> - **联动日常错键统计（Windows 10/11）**：前往本仓库 [Releases](https://github.com/428581985-cyber/keytrace/releases/latest) 下载并安装最新的 `KeyTrace-Setup-*.exe` 安装包，启动后 `app.keytrace.me` 会自动通过本机 `127.0.0.1:18301` 同步脱敏后的键位聚合统计。
+> - **联动日常错键统计（Windows 10/11）**：前往本仓库 [Releases](https://github.com/428581985-cyber/keytrace/releases/latest) 下载并安装最新的 `KeyTrace-Setup-*.exe` 安装包，启动后 `app.keytrace.me` 会自动通过本机 `127.0.0.1:18321–18325` 同步脱敏后的键位聚合统计。
 
 本桌面端同样**可独立离线使用**：自带原生实时统计主窗口、任务栏/桌面悬浮条与系统托盘控制；并与开源网页训练器 **[keytrace-web](https://github.com/428581985-cyber/keytrace-web)**（AGPL-3.0 许可，线上入口 `app.keytrace.me`）无缝联动。
 

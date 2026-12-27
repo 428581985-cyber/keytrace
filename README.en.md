@@ -24,11 +24,11 @@
 > [!TIP]
 > **Quick Start:**
 > - **Practice online right away (any OS)**: Visit **[app.keytrace.me/en/](https://app.keytrace.me/en/)** — no sign-up or download required.
-> - **Connect real-world weak-key analysis (Windows 10/11)**: Download the latest `KeyTrace-Setup-*.exe` installer from [GitHub Releases](https://github.com/428581985-cyber/keytrace/releases/latest). Once running, `app.keytrace.me` automatically syncs anonymized per-key aggregates over local `127.0.0.1:18301`.
+> - **Connect real-world weak-key analysis (Windows 10/11)**: Download the latest `KeyTrace-Setup-*.exe` installer from [GitHub Releases](https://github.com/428581985-cyber/keytrace/releases/latest). Once running, `app.keytrace.me` automatically syncs anonymized per-key aggregates over local `127.0.0.1:18321–18325`.
 
 > [!IMPORTANT]
 > **Privacy & Security Disclosure (Zero-Plaintext Architecture)**
-> 1. **Zero Plaintext on Disk & Zero Telemetry Uploads**: All typo attribution runs strictly in memory on your PC; only anonymized per-key aggregate statistics are persisted locally and shared with `app.keytrace.me` over a loopback-only bridge (`127.0.0.1:18301`). Password fields (UIA `IsPassword`) and excluded apps are skipped automatically.
+> 1. **Zero Plaintext on Disk & Zero Telemetry Uploads**: All typo attribution runs strictly in memory on your PC; only anonymized per-key aggregate statistics are persisted locally and shared with `app.keytrace.me` over a loopback-only bridge (`127.0.0.1:18321–18325`). Password fields (UIA `IsPassword`) and excluded apps are skipped automatically.
 > 2. **Antivirus False-Positive Notice**: Because global Raw Input resembles keylogger heuristics, antivirus scanners may flag unsigned binaries. The complete C# source is open and reproducibly buildable from source.
 
 ---
