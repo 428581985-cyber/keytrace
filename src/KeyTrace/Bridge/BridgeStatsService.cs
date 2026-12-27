@@ -280,16 +280,21 @@ internal static class BridgeStatsService
             if (isCorrection) aAcc.Errors++;
             if (e.Ts > aAcc.LastTs) aAcc.LastTs = e.Ts;
 
-            Dictionary<int, KeyAcc> keyMap = layoutWeak[targetLayout];
-            if (!keyMap.TryGetValue(cp.Value, out KeyAcc? kAcc))
+            // 数字 0–9 不纳入中英文弱键统计（中文选词与数字输入保持独立，不污染 26 字母弱键排序与全局中位数）
+            bool includeInWeakKeys = isSymbol || (cp.Value is >= 97 and <= 122);
+            if (includeInWeakKeys)
             {
-                kAcc = new KeyAcc();
-                keyMap[cp.Value] = kAcc;
-            }
+                Dictionary<int, KeyAcc> keyMap = layoutWeak[targetLayout];
+                if (!keyMap.TryGetValue(cp.Value, out KeyAcc? kAcc))
+                {
+                    kAcc = new KeyAcc();
+                    keyMap[cp.Value] = kAcc;
+                }
 
-            kAcc.Hits++;
-            if (isCorrection) kAcc.Misses++;
-            if (ikiSample > 0) kAcc.IkiSamples.Add(ikiSample);
+                kAcc.Hits++;
+                if (isCorrection) kAcc.Misses++;
+                if (ikiSample > 0) kAcc.IkiSamples.Add(ikiSample);
+            }
 
             prevSid = e.Sid;
             prevMono = e.Mono;
