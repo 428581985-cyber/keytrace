@@ -1374,10 +1374,11 @@ internal static class Program
 
     private sealed class InMemoryBridge(LocalBridgeServer server) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             string origin = request.Headers.TryGetValues("Origin", out var values) ? values.Single() : "";
-            return Task.FromResult(server.Handle(request.Method.Method, request.RequestUri!.PathAndQuery, origin));
+            string? body = request.Content is not null ? await request.Content.ReadAsStringAsync(token) : null;
+            return server.Handle(request.Method.Method, request.RequestUri!.PathAndQuery, origin, body);
         }
     }
 
@@ -1466,6 +1467,69 @@ internal static class Program
             True("OPTIONS", (int)preflight.StatusCode == 204);
             Eq("CORS", "https://app.keytrace.me", preflight.Headers.GetValues("Access-Control-Allow-Origin").Single());
             Eq("PNA", "true", preflight.Headers.GetValues("Access-Control-Allow-Private-Network").Single());
+            True("CORS allows PUT", preflight.Headers.GetValues("Access-Control-Allow-Methods").Single().Contains("PUT", StringComparison.Ordinal));
+
+            // 验证 /v1/web-backup 本地磁盘镜像与 .bak 容灾
+            True("Health reports webBackupSupported", h.GetProperty("webBackupSupported").GetBoolean());
+            False("Health reports hasWebBackup false initially", h.GetProperty("hasWebBackup").GetBoolean());
+
+            using var missingBackup = await client.GetAsync("web-backup");
+            True("GET /v1/web-backup returns 404 initially", (int)missingBackup.StatusCode == 404);
+
+            using var badOriginPut = new HttpRequestMessage(HttpMethod.Put, "web-backup")
+            {
+                Content = new StringContent("""{"version":2,"results":[],"settings":{}}""", System.Text.Encoding.UTF8, "application/json")
+            };
+            badOriginPut.Headers.Add("Origin", "https://evil.example");
+            using var badOriginResp = await client.SendAsync(badOriginPut);
+            True("PUT /v1/web-backup rejects untrusted origin (403)", (int)badOriginResp.StatusCode == 403);
+
+            using var invalidPut = new HttpRequestMessage(HttpMethod.Put, "web-backup")
+            {
+                Content = new StringContent("not-json", System.Text.Encoding.UTF8, "application/json")
+            };
+            invalidPut.Headers.Add("Origin", "https://app.keytrace.me");
+            using var invalidResp = await client.SendAsync(invalidPut);
+            True("PUT /v1/web-backup rejects invalid JSON (400)", (int)invalidResp.StatusCode == 400);
+
+            const string backupV1 = """{"version":2,"exportedAt":"2026-12-27T16:00:00Z","results":[{"id":1}],"settings":{"layout":"zh-sp"}}""";
+            using var put1 = new HttpRequestMessage(HttpMethod.Put, "web-backup")
+            {
+                Content = new StringContent(backupV1, System.Text.Encoding.UTF8, "application/json")
+            };
+            put1.Headers.Add("Origin", "https://app.keytrace.me");
+            using var put1Resp = await client.SendAsync(put1);
+            True("PUT /v1/web-backup v1 succeeds", (int)put1Resp.StatusCode == 200);
+            Eq("GET /v1/web-backup returns v1", backupV1, await client.GetStringAsync("web-backup"));
+
+            using var healthAfter = JsonDocument.Parse(await client.GetStringAsync("health"));
+            True("Health reports hasWebBackup true after PUT", healthAfter.RootElement.GetProperty("hasWebBackup").GetBoolean());
+
+            const string backupV2 = """{"version":2,"exportedAt":"2026-12-27T16:05:00Z","results":[{"id":1},{"id":2}],"settings":{"layout":"zh-sp-sd"}}""";
+            using var put2 = new HttpRequestMessage(HttpMethod.Put, "web-backup")
+            {
+                Content = new StringContent(backupV2, System.Text.Encoding.UTF8, "application/json")
+            };
+            put2.Headers.Add("Origin", "https://app.keytrace.me");
+            using var put2Resp = await client.SendAsync(put2);
+            True("PUT /v1/web-backup v2 succeeds", (int)put2Resp.StatusCode == 200);
+            True("Backup rotated v1 into .bak", File.Exists(Path.Combine(root, "web-backup.json.bak")));
+
+            // 防止空浏览器状态覆盖已有非空备份
+            const string emptyPayload = """{"version":2,"exportedAt":"2026-12-27T16:10:00Z","results":[],"settings":{}}""";
+            using var emptyPut = new HttpRequestMessage(HttpMethod.Put, "web-backup")
+            {
+                Content = new StringContent(emptyPayload, System.Text.Encoding.UTF8, "application/json")
+            };
+            emptyPut.Headers.Add("Origin", "https://app.keytrace.me");
+            using var emptyResp = await client.SendAsync(emptyPut);
+            True("PUT /v1/web-backup refuses empty overwrite (409)", (int)emptyResp.StatusCode == 409);
+            Eq("GET /v1/web-backup still returns v2 after empty PUT", backupV2, await client.GetStringAsync("web-backup"));
+
+            // 模拟主备份文件损坏，验证自动回退到 .bak
+            File.WriteAllText(Path.Combine(root, "web-backup.json"), "{corrupted");
+            Eq("GET /v1/web-backup falls back to .bak on corruption", backupV1, await client.GetStringAsync("web-backup"));
+
             server.Dispose();
             False("Bridge stopped", server.IsRunning);
         }
