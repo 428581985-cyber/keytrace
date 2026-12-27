@@ -13,6 +13,13 @@
 [![Local-First](https://img.shields.io/badge/Privacy-100%25%20Local%20JSONL-teal.svg)](#privacy--security-disclosure)
 [![Web Companion](https://img.shields.io/badge/Suite-KeyTrace%20Web%20(AGPL--3.0)-blue.svg)](https://github.com/428581985-cyber/keytrace-web)
 
+<p align="center">
+  <a href="https://www.bilibili.com/video/BV1vhS7zUECh/">
+    <img src="assets/keytrace-video.webp" width="680" alt="How everyday typing shapes your next practice session" />
+  </a><br />
+  <a href="https://www.bilibili.com/video/BV1vhS7zUECh/">▶ Watch the KeyTrace Official Film on Bilibili (1:28, Chinese text)</a> · <a href="https://keytrace.me/">Play directly on keytrace.me</a>
+</p>
+
 > [!TIP]
 > **Looking for the full interactive web typing trainer + collector in one click?**
 > Install **[KeyTrace Suite](https://github.com/428581985-cyber/keytrace-web)** (`KeyTrace` + `KeyTrace Web` bundled together with zero double setup):

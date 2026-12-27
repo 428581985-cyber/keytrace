@@ -13,6 +13,13 @@
 [![Local-First](https://img.shields.io/badge/Privacy-100%25%20Local%20JSONL-teal.svg)](#隐私与安全声明)
 [![Web Companion](https://img.shields.io/badge/Suite-KeyTrace%20Web%20(AGPL--3.0)-blue.svg)](https://github.com/428581985-cyber/keytrace-web)
 
+<p align="center">
+  <a href="https://www.bilibili.com/video/BV1vhS7zUECh/">
+    <img src="assets/keytrace-video.webp" width="680" alt="让日常打字决定下一次练什么" />
+  </a><br />
+  <a href="https://www.bilibili.com/video/BV1vhS7zUECh/">▶ 在 B 站观看 KeyTrace 宣传片（1:28）</a> · <a href="https://keytrace.me/">在官网直接播放（keytrace.me）</a>
+</p>
+
 > [!TIP]
 > **如果你希望一步安装「网页自适应训练器 + 桌面实时采集器」全套闭环体验：**
 > 推荐直接从 **[KeyTrace Web](https://github.com/428581985-cyber/keytrace-web)** 一键安装整合包 **KeyTrace Suite**（无需分别下载配置两个仓库）：
