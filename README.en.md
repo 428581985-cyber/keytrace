@@ -1,6 +1,7 @@
 # <img src="assets/keytrace.svg" alt="KeyTrace" width="32" height="32" align="absmiddle" /> KeyTrace
 
-> **Local-first global keystroke telemetry & typo-attribution engine for Windows** — captures real-world typing with Raw Input and UI Automation diffs, separates motor slips from structural rewording, and generates targeted drills completely offline.
+> **KeyTrace** is a free, open-source adaptive online typing trainer ([app.keytrace.me](https://app.keytrace.me/en/)) supporting Chinese Pinyin & Shuangpin, English touch typing, 13 code languages, and numbers.  
+> **This repository is the optional Windows desktop companion**: a local-first, zero-plaintext keystroke & typo-attribution engine that feeds your real-world weak keys directly back into your browser practice.
 
 [简体中文](README.md) · **English** · 🌐 **[Official Website (keytrace.me)](https://keytrace.me)** · ⚡ **[Practice Online (app.keytrace.me)](https://app.keytrace.me)** · 💬 **[Issues](https://github.com/428581985-cyber/keytrace/issues)**
 
@@ -21,17 +22,14 @@
 </p>
 
 > [!TIP]
-> **Looking for the full interactive web typing trainer + collector in one click?**
-> Install **[KeyTrace Suite](https://github.com/428581985-cyber/keytrace-web)** (`KeyTrace` + `KeyTrace Web` bundled together with zero double setup):
-> ```powershell
-> irm https://raw.githubusercontent.com/428581985-cyber/keytrace-web/main/scripts/install-suite.ps1 | iex
-> ```
-> Or keep reading below if you only want the lightweight standalone Windows desktop collector, CLI analyzer, and zero-dependency HTML reports.
+> **Quick Start:**
+> - **Practice online right away (any OS)**: Visit **[app.keytrace.me/en/](https://app.keytrace.me/en/)** — no sign-up or download required.
+> - **Connect real-world weak-key analysis (Windows 10/11)**: Download the latest `KeyTrace-Setup-*.exe` installer from [GitHub Releases](https://github.com/428581985-cyber/keytrace/releases/latest). Once running, `app.keytrace.me` automatically syncs anonymized per-key aggregates over local `127.0.0.1:18301`.
 
 > [!IMPORTANT]
-> **Privacy & Security Disclosure**
-> 1. **100% Local Storage, Zero Network Uploads**: Every keystroke and committed snippet stays strictly on your local disk (`%USERPROFILE%\.keytrace\`). KeyTrace never telephones home, never opens outbound sockets, disables autostart by default, ships a built-in password-manager/banking exclusion list, and supports keycode-only capture (`--no-text` / `"captureText": false`).
-> 2. **Antivirus False-Positive Notice**: Because global Raw Input + UIA reading resembles keylogger heuristics, antivirus scanners may flag unsigned binaries. The complete C# source is auditable and builds reproducibly from source.
+> **Privacy & Security Disclosure (Zero-Plaintext Architecture)**
+> 1. **Zero Plaintext on Disk & Zero Telemetry Uploads**: All typo attribution runs strictly in memory on your PC; only anonymized per-key aggregate statistics are persisted locally and shared with `app.keytrace.me` over a loopback-only bridge (`127.0.0.1:18301`). Password fields (UIA `IsPassword`) and excluded apps are skipped automatically.
+> 2. **Antivirus False-Positive Notice**: Because global Raw Input resembles keylogger heuristics, antivirus scanners may flag unsigned binaries. The complete C# source is open and reproducibly buildable from source.
 
 ---
 
@@ -47,7 +45,7 @@
 | :---: | :---: |
 | ![KeyTrace Web Shuangpin Demo](assets/demo-zh-practice.webp) | ![KeyTrace Web English Demo](assets/demo-en-practice.webp) |
 
-> Paired adaptive web trainer (`app.keytrace.me` / KeyTrace Suite): real-time Shuangpin initials/finals targeting, IME-bypassed English practice, and background daily telemetry sync.
+> Paired adaptive web trainer (`app.keytrace.me`): real-time Shuangpin initials/finals targeting, IME-bypassed English practice, and background daily telemetry sync.
 
 ## Why KeyTrace Exists
 
@@ -57,7 +55,7 @@ Synthetic typing trainers (like `keybr.com` and typing speed tests) only observe
 - Heavy-tail hesitation spikes right before unfamiliar Pinyin syllables
 - Candidate selection mistakes vs. genuine motor key misses in Chinese IMEs
 
-**KeyTrace is 100% self-contained** — bundling a native Win32/tray real-time telemetry window, daily JSONL event rotation, confirmed-typo attribution, CLI exporters, a single-file offline HTML analytics dashboard, and a single-file adaptive Shuangpin drill page. When paired with **[keytrace-web](https://github.com/428581985-cyber/keytrace-web)** (via `config.json` `webPracticeUrl` or **KeyTrace Suite**), real daily bottlenecks drive your browser lessons automatically.
+**KeyTrace Desktop is also standalone-capable** — bundling a native Win32/tray real-time telemetry window, taskbar/floating HUD, confirmed-typo attribution, and CLI exporters. When paired with **[keytrace-web](https://github.com/428581985-cyber/keytrace-web)** (`app.keytrace.me`), real daily bottlenecks drive your browser lessons automatically.
 
 ---
 
@@ -75,16 +73,11 @@ Most keystroke loggers corrupt metrics by treating every `Backspace` as a finger
 
 ## Installation
 
-### Download Standalone Release (Windows x64)
+### Download Windows Installer (Recommended)
 
-Download `KeyTrace-<version>-win-x64.zip` and `SHA256SUMS.txt` from [Releases](https://github.com/428581985-cyber/keytrace/releases) (single self-contained .NET 8 executable with embedded Hanzi lexicon and icons — no .NET SDK required):
+Download `KeyTrace-Setup-<version>-win-x64.exe` (or the portable `KeyTrace-<version>-win-x64.zip`) from [Latest Release](https://github.com/428581985-cyber/keytrace/releases/latest) (self-contained .NET 8 build — no .NET SDK required):
 
-```powershell
-Get-FileHash .\KeyTrace-v0.1.0-win-x64.zip -Algorithm SHA256
-```
-
-- Run `keytrace run` to start tray collection (left-click opens real-time hourly histogram window; right-click opens offline HTML dashboard; `Ctrl+Alt+P` pauses anytime).
-- Optionally run `scripts\install-task.bat` to register an elevated startup task (captures elevated/Admin windows).
+- Runs quietly in the system tray with an optional taskbar-embedded or floating HUD, silent auto-update checks, and one-click launch to `app.keytrace.me`.
 
 ### Package Locally From Source
 

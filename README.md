@@ -1,6 +1,7 @@
 # <img src="assets/keytrace.svg" alt="KeyTrace" width="32" height="32" align="absmiddle" /> KeyTrace
 
-> **Windows 本地优先的全局击键采集与科学错键归因引擎**：用 Raw Input 采集全局击键，用 UI Automation 读上屏文字，从日常工作中找出训练器看不见的真短板。
+> **KeyTrace** 是一个免费、开源的在线打字练习项目（[app.keytrace.me](https://app.keytrace.me)），支持中文全拼、双拼（含小鹤/自然码/微软/搜狗/首道及自定义双拼）、英文盲打、代码符号与数字练习。  
+> **本仓库为配套的可选 Windows 桌面端工具**：在本地采集日常输入中的错键与停顿统计（零明文隐私架构），自动反哺网页端，让你的日常打字决定下一次练什么。
 
 **简体中文** · [English](README.en.md) · 🌐 **[官方网站 (keytrace.me)](https://keytrace.me)** · ⚡ **[在线直接练习 (app.keytrace.me)](https://app.keytrace.me)** · 💬 **[提交 Issue](https://github.com/428581985-cyber/keytrace/issues)**
 
@@ -21,18 +22,15 @@
 </p>
 
 > [!TIP]
-> **如果你希望一步安装「网页自适应训练器 + 桌面实时采集器」全套闭环体验：**
-> 推荐直接从 **[KeyTrace Web](https://github.com/428581985-cyber/keytrace-web)** 一键安装整合包 **KeyTrace Suite**（无需分别下载配置两个仓库）：
-> ```powershell
-> irm https://raw.githubusercontent.com/428581985-cyber/keytrace-web/main/scripts/install-suite.ps1 | iex
-> ```
-> 若你只需要轻量独立的 Windows 采集器、离线 HTML 统计看板或 CLI 命令行工具，请继续阅读下文。
+> **零门槛快速上手：**
+> - **直接练习（全平台浏览器）**：打开 **[app.keytrace.me](https://app.keytrace.me)** 即可免登录开始自适应打字练习，无需安装任何软件。
+> - **联动日常错键统计（Windows 10/11）**：前往本仓库 [Releases](https://github.com/428581985-cyber/keytrace/releases/latest) 下载并安装最新的 `KeyTrace-Setup-*.exe` 安装包，启动后 `app.keytrace.me` 会自动通过本机 `127.0.0.1:18301` 同步脱敏后的键位聚合统计。
 
-KeyTrace **100% 独立可用**：自带原生桌面实时窗口、系统托盘控制、零外链离线 HTML 统计看板与单文件双拼练习页，无需后端或联网。也可按需在 `config.json` 中设置 `webPracticeUrl` 接入独立的配套网页训练器 **[keytrace-web](https://github.com/428581985-cyber/keytrace-web)**（AGPL-3.0 许可）。
+本桌面端同样**可独立离线使用**：自带原生实时统计主窗口、任务栏/桌面悬浮条与系统托盘控制；并与开源网页训练器 **[keytrace-web](https://github.com/428581985-cyber/keytrace-web)**（AGPL-3.0 许可，线上入口 `app.keytrace.me`）无缝联动。
 
-> **隐私与安全声明**
-> 1. 本工具会记录你的击键，**全部数据只存在本地、不联网、不上传**。默认不自启，且内置密码管理器/银行客户端排除名单与 `--no-text` 纯键码模式。
-> 2. 它的行为特征接近键盘记录器，杀软可能会误报拦截；源码完全公开，你可以自己编译与审计。
+> **隐私与安全声明（零明文架构）**
+> 1. **绝不记录明文、绝不上传数据**：所有击键与错键统计均在本机内存中归因、仅将脱敏后的键位聚合指标写入本地磁盘；网页端只通过本机只读桥接获取聚合统计，不接触任何打字原文，且内置密码框（UIA `IsPassword`）与敏感应用排除名单。
+> 2. **杀软误报说明**：由于需要全局 Raw Input 监听击键，未签名版本可能触发部分杀软启发式误报；源码完全公开，支持自行审计与编译。
 
 ## 悬浮条实时归因演示
 
@@ -46,7 +44,7 @@ KeyTrace **100% 独立可用**：自带原生桌面实时窗口、系统托盘�
 | :---: | :---: |
 | ![中文双拼自适应练习演示](assets/demo-zh-practice.webp) | ![英文盲打自适应练习演示](assets/demo-en-practice.webp) |
 
-> 配套网页自适应训练器（`app.keytrace.me` / KeyTrace Suite）：声韵解耦双拼练习、英文免切换输入法盲打，与桌面日常监控自动闭环联动。
+> 配套网页自适应训练器（`app.keytrace.me`）：声韵解耦双拼练习、英文免切换输入法盲打，与桌面日常监控自动闭环联动。
 
 ## 为什么做这个工具
 
@@ -66,17 +64,12 @@ keybr 这类传统训练器只在它自己的练习题里测你。真实工作�
 
 ## 下载与打包
 
-### 从 GitHub Releases 下载独立版
+### 从 GitHub Releases 下载安装包（推荐）
 
-前往本仓库 [Releases](https://github.com/428581985-cyber/keytrace/releases) 下载 `KeyTrace-<version>-win-x64.zip` 与 `SHA256SUMS.txt`（自包含单文件构建，已内置 .NET 8 运行时与字表/图标，无需预装 .NET SDK）：
+前往本仓库 [Latest Release](https://github.com/428581985-cyber/keytrace/releases/latest) 下载 `KeyTrace-Setup-<version>-win-x64.exe` 中文安装向导或绿色版 `KeyTrace-<version>-win-x64.zip`（自包含 .NET 8 运行时，无需预装 SDK）：
 
-```powershell
-Get-FileHash .\KeyTrace-v0.1.0-win-x64.zip -Algorithm SHA256
-```
-
-解压后即可使用：
-- 运行 `keytrace run` 启动常驻托盘录制（托盘左键打开实时统计窗口，右键一键打开离线统计看板），或双击 `keytrace.exe`。
-- 如需开机以最高权限自启（捕获管理员窗口内的击键），可运行解压目录中的 `scripts\install-task.bat`。
+- 双击安装后自动在系统托盘常驻运行，左键打开主统计窗口，右键可切换任务栏内嵌条 / 桌面悬浮条或一键打开 `app.keytrace.me`。
+- 支持静默检查更新与一键升级，也支持在设置中配置开机静默自启与忽略进程列表。
 
 ### 本地构建与打包
 
@@ -123,7 +116,7 @@ keytrace drill                       # 生成单文件双拼练习页（支持 -
 
 - `captureText`：是否采集 UIA 上屏文字；设为 `false` 即等同纯键码模式。
 - `imeOverride`：手动指定方案（如 `"shuangpin/xiaohe"`、`"full-pinyin"`）；默认自动读取 Windows 注册表。
-- `webPracticeUrl`：配套网页训练器地址（例如本地或自部署的 **[keytrace-web](https://github.com/428581985-cyber/keytrace-web)**，使用 KeyTrace Suite 会自动写入 `http://localhost:3000`）。
+- `webPracticeUrl`：配套网页训练器地址（默认指向 `https://app.keytrace.me`，也可设为自部署的 **[keytrace-web](https://github.com/428581985-cyber/keytrace-web)** 地址）。
 
 ## 许可
 
