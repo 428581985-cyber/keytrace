@@ -7,6 +7,7 @@ using System.Windows.Threading;
 using KeyTrace.Analysis;
 using KeyTrace.Collect;
 using KeyTrace.Bridge;
+using Microsoft.Win32;
 
 namespace KeyTrace.Ui;
 
@@ -47,6 +48,50 @@ internal static class DesktopAppHost
         TaskbarHudWindow? taskbarHud = null;
         SettingsDialog? settingsDialog = null;
         bool exiting = false;
+        using CancellationTokenSource backgroundUpdateCts = new();
+        using SemaphoreSlim updateWakeSignal = new(0, 1);
+        object updateScheduleLock = new();
+        DateTimeOffset? lastUpdateCheckSuccessUtc = null;
+        DateTimeOffset? nextUpdateCheckDueUtc = DateTimeOffset.UtcNow + Updates.UpdateService.InitialAutoCheckDelay;
+
+        void SignalUpdateLoop()
+        {
+            try
+            {
+                if (updateWakeSignal.CurrentCount == 0)
+                {
+                    updateWakeSignal.Release();
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+                // Ignore during shutdown
+            }
+            catch (SemaphoreFullException)
+            {
+                // Already signaled
+            }
+        }
+
+        void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode != PowerModes.Resume || exiting)
+            {
+                return;
+            }
+
+            lock (updateScheduleLock)
+            {
+                nextUpdateCheckDueUtc = Updates.UpdateService.ComputeResumeDueUtc(
+                    DateTimeOffset.UtcNow,
+                    lastUpdateCheckSuccessUtc,
+                    nextUpdateCheckDueUtc);
+            }
+
+            SignalUpdateLoop();
+        }
+
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
         DispatcherTimer hudTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
         long lastTrayTick = 0;
@@ -322,6 +367,17 @@ internal static class DesktopAppHost
             }
 
             exiting = true;
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            try
+            {
+                backgroundUpdateCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Ignore
+            }
+
+            SignalUpdateLoop();
             bridge.Dispose();
             hudTimer.Stop();
 
@@ -417,38 +473,86 @@ internal static class DesktopAppHost
         _ = Task.Run(async () =>
         {
             string? promptedTag = null;
-            TimeSpan nextDelay = TimeSpan.FromMinutes(1);
-            while (!exiting)
+            CancellationToken bgToken = backgroundUpdateCts.Token;
+
+            while (!exiting && !bgToken.IsCancellationRequested)
             {
                 try
                 {
-                    await Task.Delay(nextDelay);
-                    nextDelay = TimeSpan.FromHours(24);
-                    if (exiting || !config.AutoCheckUpdates)
+                    DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+                    DateTimeOffset? dueUtc;
+                    lock (updateScheduleLock)
                     {
+                        dueUtc = nextUpdateCheckDueUtc;
+                    }
+
+                    if (!Updates.UpdateService.IsAutoCheckDue(nowUtc, dueUtc))
+                    {
+                        TimeSpan remaining = dueUtc!.Value - nowUtc;
+                        TimeSpan waitSpan = remaining > Updates.UpdateService.AutoCheckPollInterval
+                            ? Updates.UpdateService.AutoCheckPollInterval
+                            : remaining;
+                        if (waitSpan < TimeSpan.FromSeconds(1))
+                        {
+                            waitSpan = TimeSpan.FromSeconds(1);
+                        }
+
+                        await updateWakeSignal.WaitAsync(waitSpan, bgToken);
                         continue;
                     }
 
-                    Updates.UpdateCheckResult check = await Updates.UpdateService.CheckLatestAsync();
-                    if (!exiting &&
-                        check.HasUpdate &&
-                        check.Latest is not null &&
-                        !string.Equals(config.IgnoredUpdateVersion, check.Latest.TagName, StringComparison.OrdinalIgnoreCase) &&
-                        !string.Equals(promptedTag, check.Latest.TagName, StringComparison.OrdinalIgnoreCase))
+                    if (exiting || bgToken.IsCancellationRequested)
                     {
-                        string? downloadedPath = null;
-                        if (config.AutoDownloadUpdates && !string.IsNullOrWhiteSpace(check.Latest.ZipDownloadUrl))
-                        {
-                            (bool ok, string? pkgPath, _) = await Updates.UpdateService.DownloadAndVerifyInstallerAsync(check.Latest, progress: null);
-                            if (exiting || !ok || string.IsNullOrWhiteSpace(pkgPath))
-                            {
-                                continue;
-                            }
+                        break;
+                    }
 
-                            downloadedPath = pkgPath;
+                    if (!config.AutoCheckUpdates)
+                    {
+                        lock (updateScheduleLock)
+                        {
+                            nextUpdateCheckDueUtc = DateTimeOffset.UtcNow + Updates.UpdateService.AutoCheckPollInterval;
                         }
 
-                        promptedTag = check.Latest.TagName;
+                        continue;
+                    }
+
+                    Updates.UpdateCheckResult check = await Updates.UpdateService.CheckLatestAsync(bgToken);
+                    bool checkSucceeded = check.ErrorMessage is null;
+                    DateTimeOffset checkedAtUtc = DateTimeOffset.UtcNow;
+                    lock (updateScheduleLock)
+                    {
+                        if (checkSucceeded)
+                        {
+                            lastUpdateCheckSuccessUtc = checkedAtUtc;
+                        }
+
+                        nextUpdateCheckDueUtc = Updates.UpdateService.ComputeNextAutoCheckUtc(checkedAtUtc, checkSucceeded);
+                    }
+
+                    if (!exiting &&
+                        !bgToken.IsCancellationRequested &&
+                        Updates.UpdateService.ShouldPromptUpdate(check, config.IgnoredUpdateVersion, promptedTag))
+                    {
+                        string? downloadedPath = null;
+                        if (config.AutoDownloadUpdates && !string.IsNullOrWhiteSpace(check.Latest!.ZipDownloadUrl))
+                        {
+                            (bool ok, string? pkgPath, _) = await Updates.UpdateService.DownloadAndVerifyInstallerAsync(
+                                check.Latest,
+                                progress: null,
+                                ct: bgToken);
+                            if (exiting || bgToken.IsCancellationRequested)
+                            {
+                                break;
+                            }
+
+                            // 后台静默下载失败时不再静默跳过，改为降级弹窗提示用户手动一键更新
+                            if (ok && !string.IsNullOrWhiteSpace(pkgPath))
+                            {
+                                downloadedPath = pkgPath;
+                            }
+                        }
+
+                        promptedTag = check.Latest!.TagName;
                         _ = app.Dispatcher.BeginInvoke(() =>
                         {
                             if (!exiting)
@@ -458,10 +562,19 @@ internal static class DesktopAppHost
                         });
                     }
                 }
+                catch (OperationCanceledException) when (exiting || bgToken.IsCancellationRequested)
+                {
+                    break;
+                }
                 catch
                 {
-                    // 自动检查更新失败静默忽略，不打扰用户
-                    nextDelay = TimeSpan.FromHours(24);
+                    // 自动检查更新失败静默忽略，30 分钟后自动重试
+                    lock (updateScheduleLock)
+                    {
+                        nextUpdateCheckDueUtc = Updates.UpdateService.ComputeNextAutoCheckUtc(
+                            DateTimeOffset.UtcNow,
+                            checkSucceeded: false);
+                    }
                 }
             }
         });

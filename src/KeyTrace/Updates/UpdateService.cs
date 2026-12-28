@@ -32,8 +32,7 @@ internal sealed record UpdateProgress(
     double? Percent = null);
 
 /// <summary>
-/// 手动触发的 GitHub Releases 检查更新与一键自更新服务。
-/// 严格遵循离线隐私原则：除非用户主动点击「检查更新」，否则绝不发起任何网络请求；
+/// GitHub Releases 检查更新与一键自更新服务（支持手动触发与可开关的后台定时检查）。
 /// 更新过程仅替换程序目录文件，绝不触碰 ~/.keytrace/ 中的历史记录与配置。
 /// </summary>
 internal static class UpdateService
@@ -42,7 +41,19 @@ internal static class UpdateService
     private const string LatestReleaseApiUrl = "https://api.github.com/repos/428581985-cyber/keytrace/releases/latest";
     internal static string ActiveReleasesPageUrl => RepoReleasesPageUrl;
 
+    internal static readonly TimeSpan InitialAutoCheckDelay = TimeSpan.FromMinutes(1);
+    internal static readonly TimeSpan ResumeRecheckDelay = TimeSpan.FromMinutes(1);
+    internal static readonly TimeSpan AutoCheckPollInterval = TimeSpan.FromMinutes(15);
+    internal static readonly TimeSpan AutoCheckSuccessInterval = TimeSpan.FromHours(6);
+    internal static readonly TimeSpan AutoCheckRetryInterval = TimeSpan.FromMinutes(30);
+    internal static readonly TimeSpan DownloadReadIdleTimeout = TimeSpan.FromSeconds(45);
+
     internal const string BuiltInChangelog =
+        "v0.6.3\r\n" +
+        "- 修复后台自动检查与自动更新偶发失效的问题：改用真实墙钟周期（每 6 小时）+ 电脑休眠/新型待机唤醒后自动补检，避免睡眠期间停表；网络未就绪或请求超时时 30 分钟后自动重试。\r\n" +
+        "- 修复大体积安装包下载易被总超时掐断的问题：改为 45 秒空闲读超时，稳步下载不再中途失败；且当后台静默下载失败时改为正常弹出更新提示窗，不再静默跳过。\r\n\r\n" +
+        "v0.6.2\r\n" +
+        "- 新增本机网页端自动硬盘备份接口（/v1/web-backup），配合 app.keytrace.me 每次练习后自动将记录与设置镜像保存至 ~/.keytrace/web-backup.json，清理浏览器数据或换浏览器后可一键恢复（零云端）。\r\n\r\n" +
         "v0.6.1\r\n" +
         "- 修复任务栏状态条偶尔消失的问题：排除桌面/开始菜单等系统窗口的全屏误判，挂载窗口层级保护防止被任务栏盖住，并支持 Win+D 自动恢复。\r\n" +
         "- 新增 5 类非打字场景隔离：自动过滤长按连发、中文候选词翻页与选词键（-/=、1-9、组字期 ,/./[/]）、密码输入框、全屏独占应用（如游戏/全屏视频）以及方向键/Esc/CapsLock/Enter 等非打字控制键，让实时 WPM 与弱键速度更准确。\r\n\r\n" +
@@ -256,12 +267,56 @@ internal static class UpdateService
         return null;
     }
 
+    internal static bool IsAutoCheckDue(DateTimeOffset nowUtc, DateTimeOffset? nextDueUtc)
+        => nextDueUtc is null || nowUtc >= nextDueUtc.Value;
+
+    internal static DateTimeOffset ComputeNextAutoCheckUtc(DateTimeOffset nowUtc, bool checkSucceeded)
+        => nowUtc + (checkSucceeded ? AutoCheckSuccessInterval : AutoCheckRetryInterval);
+
+    internal static DateTimeOffset? ComputeResumeDueUtc(
+        DateTimeOffset nowUtc,
+        DateTimeOffset? lastSuccessUtc,
+        DateTimeOffset? currentDueUtc)
+    {
+        bool needsRecheck = lastSuccessUtc is null || (nowUtc - lastSuccessUtc.Value) >= AutoCheckSuccessInterval;
+        if (!needsRecheck)
+        {
+            return currentDueUtc;
+        }
+
+        DateTimeOffset resumeDue = nowUtc + ResumeRecheckDelay;
+        return currentDueUtc is null || resumeDue < currentDueUtc.Value ? resumeDue : currentDueUtc;
+    }
+
+    internal static bool ShouldPromptUpdate(
+        UpdateCheckResult check,
+        string? ignoredVersion,
+        string? promptedTag)
+    {
+        if (!check.HasUpdate || check.Latest is null)
+        {
+            return false;
+        }
+
+        if (string.Equals(ignoredVersion, check.Latest.TagName, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (string.Equals(promptedTag, check.Latest.TagName, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
     public static async Task<UpdateCheckResult> CheckLatestAsync(CancellationToken ct = default)
     {
         string current = GetCurrentVersion();
         try
         {
-            using HttpClient http = CreateHttpClient();
+            using HttpClient http = CreateHttpClient(timeoutSeconds: 20);
             using HttpResponseMessage resp = await http.GetAsync(LatestReleaseApiUrl, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
@@ -348,12 +403,14 @@ internal static class UpdateService
 
         try
         {
-            using HttpClient http = CreateHttpClient(timeoutSeconds: 300);
+            using HttpClient http = CreateStreamingHttpClient();
 
             string? expectedSha256 = null;
             if (!string.IsNullOrWhiteSpace(release.ChecksumsUrl))
             {
-                string sumsText = await http.GetStringAsync(release.ChecksumsUrl, ct).ConfigureAwait(false);
+                using CancellationTokenSource sumsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                sumsCts.CancelAfter(TimeSpan.FromSeconds(25));
+                string sumsText = await http.GetStringAsync(release.ChecksumsUrl, sumsCts.Token).ConfigureAwait(false);
                 expectedSha256 = ParseSha256ForAsset(sumsText, release.ZipAssetName);
             }
 
@@ -384,8 +441,12 @@ internal static class UpdateService
 
             progress?.Report(new UpdateProgress($"正在连接下载 {release.ZipAssetName}…", 0));
 
-            using (HttpResponseMessage dlResp = await http.GetAsync(release.ZipDownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
+            using (CancellationTokenSource headerCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
+                headerCts.CancelAfter(TimeSpan.FromSeconds(30));
+                using HttpResponseMessage dlResp = await http
+                    .GetAsync(release.ZipDownloadUrl, HttpCompletionOption.ResponseHeadersRead, headerCts.Token)
+                    .ConfigureAwait(false);
                 dlResp.EnsureSuccessStatusCode();
                 long? totalBytes = dlResp.Content.Headers.ContentLength;
                 await using Stream netStream = await dlResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
@@ -394,9 +455,14 @@ internal static class UpdateService
                 byte[] buffer = new byte[81920];
                 long received = 0;
                 long lastReportTick = 0;
-                int read;
-                while ((read = await netStream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false)) > 0)
+                while (true)
                 {
+                    int read = await ReadWithIdleTimeoutAsync(netStream, buffer, DownloadReadIdleTimeout, ct).ConfigureAwait(false);
+                    if (read <= 0)
+                    {
+                        break;
+                    }
+
                     await fileStream.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                     received += read;
                     long now = Environment.TickCount64;
@@ -430,6 +496,21 @@ internal static class UpdateService
 
             File.Move(partPath, cachePath, overwrite: true);
             return (true, cachePath, "安装包已下载并校验完成。");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            TryDeleteFile(partPath);
+            return (false, null, "已取消下载更新。");
+        }
+        catch (TimeoutException ex)
+        {
+            TryDeleteFile(partPath);
+            return (false, null, $"下载连接超时：{ex.Message}");
+        }
+        catch (OperationCanceledException)
+        {
+            TryDeleteFile(partPath);
+            return (false, null, "下载连接超时，请重试或打开发布页手动下载。");
         }
         catch (Exception ex)
         {
@@ -563,9 +644,35 @@ internal static class UpdateService
         }
     }
 
-    private static HttpClient CreateHttpClient(int timeoutSeconds = 12)
+    internal static async Task<int> ReadWithIdleTimeoutAsync(
+        Stream stream,
+        byte[] buffer,
+        TimeSpan idleTimeout,
+        CancellationToken ct)
+    {
+        using CancellationTokenSource readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        readCts.CancelAfter(idleTimeout);
+        try
+        {
+            return await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), readCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException($"超过 {(int)Math.Ceiling(idleTimeout.TotalSeconds)} 秒未收到新数据，请重试或打开发布页手动下载。");
+        }
+    }
+
+    private static HttpClient CreateHttpClient(int timeoutSeconds = 20)
     {
         HttpClient http = new() { Timeout = TimeSpan.FromSeconds(timeoutSeconds) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"KeyTrace-Desktop/{GetCurrentVersion()}");
+        http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+        return http;
+    }
+
+    private static HttpClient CreateStreamingHttpClient()
+    {
+        HttpClient http = new() { Timeout = Timeout.InfiniteTimeSpan };
         http.DefaultRequestHeaders.UserAgent.ParseAdd($"KeyTrace-Desktop/{GetCurrentVersion()}");
         http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return http;

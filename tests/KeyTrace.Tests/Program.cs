@@ -1579,6 +1579,68 @@ internal static class Program
 
         string sums = "deadbeef0123  keytrace-v0.2.0-win-x64.zip\ncafebabe  other.zip\n";
         Eq("解析对应资源 SHA256", "deadbeef0123", UpdateService.ParseSha256ForAsset(sums, "keytrace-v0.2.0-win-x64.zip") ?? "");
+
+        DateTimeOffset t0 = new(2026, 12, 28, 12, 0, 0, TimeSpan.Zero);
+        True("到期判定：空时间立即到期", UpdateService.IsAutoCheckDue(t0, null));
+        False("到期判定：未来时间未到期", UpdateService.IsAutoCheckDue(t0, t0 + TimeSpan.FromMinutes(10)));
+        True("到期判定：到达墙钟时间即到期", UpdateService.IsAutoCheckDue(t0, t0));
+        True("检查成功按 6 小时排期", UpdateService.ComputeNextAutoCheckUtc(t0, checkSucceeded: true) == t0 + TimeSpan.FromHours(6));
+        True("检查失败按 30 分钟退避重试", UpdateService.ComputeNextAutoCheckUtc(t0, checkSucceeded: false) == t0 + TimeSpan.FromMinutes(30));
+
+        DateTimeOffset? resumeWhenStale = UpdateService.ComputeResumeDueUtc(
+            t0,
+            lastSuccessUtc: t0 - TimeSpan.FromHours(8),
+            currentDueUtc: t0 + TimeSpan.FromHours(4));
+        True("睡眠唤醒且距上次成功超过周期时 1 分钟后补检", resumeWhenStale == t0 + TimeSpan.FromMinutes(1));
+
+        DateTimeOffset? resumeWhenFresh = UpdateService.ComputeResumeDueUtc(
+            t0,
+            lastSuccessUtc: t0 - TimeSpan.FromHours(2),
+            currentDueUtc: t0 + TimeSpan.FromHours(4));
+        True("睡眠唤醒但刚检查过时保持原排期", resumeWhenFresh == t0 + TimeSpan.FromHours(4));
+
+        UpdateCheckResult hasNew = new("v0.6.0", info, HasUpdate: true, ErrorMessage: null);
+        True("新版本且未忽略/未提示时应弹窗", UpdateService.ShouldPromptUpdate(hasNew, ignoredVersion: null, promptedTag: null));
+        False("已忽略版本不弹窗", UpdateService.ShouldPromptUpdate(hasNew, ignoredVersion: "v0.2.0", promptedTag: null));
+        False("本次已提示过不重复弹窗", UpdateService.ShouldPromptUpdate(hasNew, ignoredVersion: null, promptedTag: "v0.2.0"));
+
+        bool idleTimedOut = false;
+        try
+        {
+            using StalledStream stalled = new();
+            Task.Run(() => UpdateService.ReadWithIdleTimeoutAsync(
+                    stalled,
+                    new byte[64],
+                    TimeSpan.FromMilliseconds(50),
+                    CancellationToken.None))
+                .GetAwaiter()
+                .GetResult();
+        }
+        catch (TimeoutException)
+        {
+            idleTimedOut = true;
+        }
+
+        True("流式下载空闲超时正确触发 TimeoutException", idleTimedOut);
+    }
+
+    private sealed class StalledStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => 0;
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
     }
 
     private static void True(string name, bool condition)
