@@ -15,6 +15,7 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using KeyTrace.Collect;
 using KeyTrace.Interop;
+using KeyTrace.Updates;
 using Wpf.Ui.Abstractions;
 using Wpf.Ui.Animations;
 using Wpf.Ui.Controls;
@@ -193,7 +194,7 @@ internal sealed class MainWindow : FluentWindow
         {
             _rankSortAscending = !_rankSortAscending;
             UpdateRankSortButtonVisual();
-            _leaderboard.UpdateData(_lastDisplayedHeatmap ?? _diskHeatmap, _rankCategory, _rankSortAscending);
+            _leaderboard?.UpdateData(_lastDisplayedHeatmap ?? _diskHeatmap, _rankCategory, _rankSortAscending);
         };
 
         _ranksCatCombo = new ComboBox { MinWidth = 104, SelectedIndex = 0, Margin = new Thickness(8, 0, 0, 0) };
@@ -207,7 +208,7 @@ internal sealed class MainWindow : FluentWindow
                 _rankCategory = cat;
                 _rankSortAscending = cat == LeaderboardCategory.Latency;
                 UpdateRankSortButtonVisual();
-                _leaderboard.UpdateData(_lastDisplayedHeatmap ?? _diskHeatmap, _rankCategory, _rankSortAscending);
+                _leaderboard?.UpdateData(_lastDisplayedHeatmap ?? _diskHeatmap, _rankCategory, _rankSortAscending);
             }
         };
 
@@ -423,13 +424,23 @@ internal sealed class MainWindow : FluentWindow
                 Hide();
             }
         };
+
+        Closed += (_, _) => _settingsController?.CancelPendingUpdate();
     }
 
     public bool AllowClose { get; set; }
 
     public event Action? TogglePauseRequested;
     public event Action? OpenPracticeRequested;
-    public event Action? OpenSettingsRequested;
+
+    public void OpenUpdatesPage(
+        UpdateCheckResult? preloaded = null,
+        string? preloadedInstallerPath = null,
+        bool autoCheckIfNull = false)
+    {
+        _settingsController?.ShowUpdateState(preloaded, preloadedInstallerPath, autoCheckIfNull);
+        BringToFront(TagSettingsUpdates);
+    }
 
     public void NavigateToPage(string pageTag)
     {

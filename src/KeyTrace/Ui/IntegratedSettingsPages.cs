@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -34,7 +36,8 @@ internal sealed record MainWindowSettingsBindings(
     Action<IReadOnlyList<string>> OnExclusionsChanged,
     Action<bool> OnAutoCheckUpdatesChanged,
     Action<bool> OnAutoDownloadUpdatesChanged,
-    Action<UpdateCheckResult?> OnCheckUpdateNow,
+    Action OnRequestExitForUpdate,
+    Action<string> OnIgnoreUpdateVersion,
     Action OnRestartNow);
 
 /// <summary>
@@ -63,6 +66,21 @@ internal sealed class IntegratedSettingsController
 
     private readonly ToggleSwitch _autoUpdateToggle;
     private readonly ToggleSwitch _autoDownloadUpdateToggle;
+
+    private readonly WpfTextBlock _updateTitleText;
+    private readonly WpfTextBlock _updateStatusText;
+    private readonly Border _updateProgressTrack;
+    private readonly Border _updateProgressFill;
+    private readonly WpfButton _updateCheckBtn;
+    private readonly WpfButton _updateApplyBtn;
+    private readonly WpfButton _updateIgnoreBtn;
+    private readonly WpfButton _updateReleasePageBtn;
+    private readonly StackPanel _changelogPanel;
+
+    private ReleaseInfo? _latestRelease;
+    private string? _preloadedInstallerPath;
+    private CancellationTokenSource? _updateOpCts;
+    private bool _updateBusy;
 
     private readonly InfoBar _restartInfoBarGeneral;
     private readonly InfoBar _restartInfoBarPrivacy;
@@ -294,86 +312,130 @@ internal sealed class IntegratedSettingsController
         };
         WireToggle(_autoDownloadUpdateToggle, _b.OnAutoDownloadUpdatesChanged);
 
-        WpfTextBlock versionSubtitle = new()
+        _updateTitleText = new WpfTextBlock
         {
             Text = UpdateService.GetDisplayVersionLabel(),
-            FontFamily = FluentThemeHost.CleanUiFont,
-            FontSize = 12,
-            Foreground = FluentThemeHost.TextSecondary,
-            Margin = new Thickness(0, 2, 0, 0),
-        };
-
-        StackPanel changelogPanel = new() { Margin = new Thickness(2) };
-        UpdateDialog.RenderChangelog(changelogPanel, remoteTag: null, remoteBody: null);
-
-        WpfButton checkNowBtn = new()
-        {
-            Content = "检查更新",
-            Appearance = ControlAppearance.Primary,
-        };
-        checkNowBtn.Click += async (_, _) =>
-        {
-            checkNowBtn.IsEnabled = false;
-            versionSubtitle.Text = "正在检查最新版本…";
-            try
-            {
-                UpdateCheckResult res = await UpdateService.CheckLatestAsync();
-                if (res.ErrorMessage is not null)
-                {
-                    versionSubtitle.Text = res.ErrorMessage;
-                }
-                else if (res.HasUpdate && res.Latest is not null)
-                {
-                    versionSubtitle.Text = $"发现新版本 {res.Latest.TagName}";
-                    UpdateDialog.RenderChangelog(changelogPanel, res.Latest.TagName, res.Latest.Body);
-                    _b.OnCheckUpdateNow(res);
-                }
-                else
-                {
-                    versionSubtitle.Text = $"当前已是最新版本 {res.CurrentVersion}";
-                    if (res.Latest is not null)
-                    {
-                        UpdateDialog.RenderChangelog(changelogPanel, res.Latest.TagName, res.Latest.Body);
-                    }
-                }
-            }
-            catch
-            {
-                versionSubtitle.Text = "检查更新失败，请稍后重试";
-            }
-            finally
-            {
-                checkNowBtn.IsEnabled = true;
-            }
-        };
-
-        StackPanel versionHeader = new() { VerticalAlignment = VerticalAlignment.Center };
-        versionHeader.Children.Add(new WpfTextBlock
-        {
-            Text = "当前版本",
             FontFamily = FluentThemeHost.CleanUiFont,
             FontSize = 14,
             FontWeight = FontWeights.Normal,
             Foreground = FluentThemeHost.TextPrimary,
-        });
-        versionHeader.Children.Add(versionSubtitle);
+        };
 
-        CardControl versionCard = new()
+        _updateStatusText = new WpfTextBlock
         {
-            Icon = FluentThemeHost.CreateIcon("\uE895", 18),
-            Header = versionHeader,
-            Content = checkNowBtn,
+            Text = "可随时检查 GitHub Releases 最新版本，更新不触碰本地打字数据",
+            FontFamily = FluentThemeHost.CleanUiFont,
+            FontSize = 12,
+            Foreground = FluentThemeHost.TextSecondary,
+            Margin = new Thickness(0, 3, 0, 0),
+            TextWrapping = TextWrapping.Wrap,
+        };
+
+        _updateProgressFill = new Border
+        {
+            Background = FluentThemeHost.ResolveBrush("AccentFillColorDefaultBrush", DarkTheme.GreenBrush),
+            CornerRadius = new CornerRadius(2),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Width = 0,
+        };
+        _updateProgressTrack = new Border
+        {
+            Height = 4,
+            Background = new SolidColorBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)),
+            CornerRadius = new CornerRadius(2),
+            Margin = new Thickness(0, 12, 0, 0),
+            Visibility = Visibility.Collapsed,
+            Child = _updateProgressFill,
+        };
+
+        _changelogPanel = new StackPanel { Margin = new Thickness(2) };
+        UpdateDialog.RenderChangelog(_changelogPanel, remoteTag: null, remoteBody: null);
+
+        _updateReleasePageBtn = new WpfButton
+        {
+            Content = "打开发布页",
+            Appearance = ControlAppearance.Secondary,
+            Margin = new Thickness(0, 0, 8, 0),
+        };
+        _updateReleasePageBtn.Click += (_, _) => OpenReleasePage();
+
+        _updateIgnoreBtn = new WpfButton
+        {
+            Content = "不再提示",
+            Appearance = ControlAppearance.Secondary,
+            Margin = new Thickness(0, 0, 8, 0),
+            Visibility = Visibility.Collapsed,
+        };
+        _updateIgnoreBtn.Click += (_, _) => IgnoreCurrentLatestRelease();
+
+        _updateApplyBtn = new WpfButton
+        {
+            Content = "下载并更新",
+            Appearance = ControlAppearance.Primary,
+            Visibility = Visibility.Collapsed,
+        };
+        _updateApplyBtn.Click += async (_, _) => await StartInstallUpdateAsync();
+
+        _updateCheckBtn = new WpfButton
+        {
+            Content = "检查更新",
+            Appearance = ControlAppearance.Primary,
+        };
+        _updateCheckBtn.Click += async (_, _) => await CheckForUpdatesAsync();
+
+        StackPanel updateActions = new()
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        updateActions.Children.Add(_updateReleasePageBtn);
+        updateActions.Children.Add(_updateIgnoreBtn);
+        updateActions.Children.Add(_updateApplyBtn);
+        updateActions.Children.Add(_updateCheckBtn);
+
+        StackPanel versionHeader = new() { VerticalAlignment = VerticalAlignment.Center };
+        versionHeader.Children.Add(_updateTitleText);
+        versionHeader.Children.Add(_updateStatusText);
+
+        Grid versionTopRow = new();
+        versionTopRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        versionTopRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        versionTopRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        UIElement updateIcon = FluentThemeHost.CreateIcon("\uE895", 18);
+        if (updateIcon is FrameworkElement feIcon)
+        {
+            feIcon.Margin = new Thickness(0, 0, 14, 0);
+            feIcon.VerticalAlignment = VerticalAlignment.Center;
+        }
+        Grid.SetColumn(updateIcon, 0);
+        Grid.SetColumn(versionHeader, 1);
+        Grid.SetColumn(updateActions, 2);
+        versionTopRow.Children.Add(updateIcon);
+        versionTopRow.Children.Add(versionHeader);
+        versionTopRow.Children.Add(updateActions);
+
+        StackPanel versionCardStack = new();
+        versionCardStack.Children.Add(versionTopRow);
+        versionCardStack.Children.Add(_updateProgressTrack);
+
+        Border versionCard = new()
+        {
             Background = FluentThemeHost.CardCharcoal,
             BorderBrush = FluentThemeHost.CardStrokeSubtle,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
             Margin = new Thickness(0, 0, 0, 4),
-            Padding = new Thickness(16, 13, 16, 13),
+            Padding = new Thickness(16, 14, 16, 14),
+            Child = versionCardStack,
         };
 
         CardExpander changelogExpander = new()
         {
             Icon = FluentThemeHost.CreateIcon("\uE81C", 18),
             Header = BuildExpanderHeader("更新日志", "查看近期版本变更记录"),
-            Content = changelogPanel,
+            Content = _changelogPanel,
             Background = FluentThemeHost.CardCharcoal,
             BorderBrush = FluentThemeHost.CardStrokeSubtle,
             IsExpanded = true,
@@ -413,6 +475,233 @@ internal sealed class IntegratedSettingsController
         {
             _suppressEvents = false;
         }
+    }
+
+    public void ShowUpdateState(UpdateCheckResult? preloaded, string? preloadedInstallerPath, bool autoCheckIfNull)
+    {
+        if (preloaded is not null)
+        {
+            ApplyUpdateCheckResult(preloaded, preloadedInstallerPath);
+            return;
+        }
+
+        if (autoCheckIfNull)
+        {
+            _ = CheckForUpdatesAsync();
+        }
+    }
+
+    public void CancelPendingUpdate()
+    {
+        try
+        {
+            _updateOpCts?.Cancel();
+            _updateOpCts?.Dispose();
+            _updateOpCts = null;
+        }
+        catch
+        {
+            // Ignore cancellation errors on shutdown
+        }
+    }
+
+    private async Task CheckForUpdatesAsync()
+    {
+        if (_updateBusy)
+        {
+            return;
+        }
+
+        _updateBusy = true;
+        _updateCheckBtn.IsEnabled = false;
+        _updateApplyBtn.Visibility = Visibility.Collapsed;
+        _updateIgnoreBtn.Visibility = Visibility.Collapsed;
+        _updateProgressTrack.Visibility = Visibility.Collapsed;
+        _updateTitleText.Text = UpdateService.GetDisplayVersionLabel();
+        _updateStatusText.Text = "正在检查 GitHub 最新版本…";
+
+        CancellationTokenSource cts = ReplaceUpdateCts();
+        try
+        {
+            UpdateCheckResult res = await UpdateService.CheckLatestAsync(cts.Token);
+            if (!cts.IsCancellationRequested)
+            {
+                ApplyUpdateCheckResult(res, preloadedInstallerPath: null);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch
+        {
+            _updateStatusText.Text = "检查更新失败，请稍后重试或打开发布页手动查看";
+            _updateCheckBtn.Visibility = Visibility.Visible;
+        }
+        finally
+        {
+            _updateBusy = false;
+            _updateCheckBtn.IsEnabled = true;
+        }
+    }
+
+    private void ApplyUpdateCheckResult(UpdateCheckResult res, string? preloadedInstallerPath)
+    {
+        if (res.ErrorMessage is not null)
+        {
+            _latestRelease = null;
+            _preloadedInstallerPath = null;
+            _updateTitleText.Text = UpdateService.GetDisplayVersionLabel();
+            _updateStatusText.Text = res.ErrorMessage;
+            _updateCheckBtn.Visibility = Visibility.Visible;
+            _updateApplyBtn.Visibility = Visibility.Collapsed;
+            _updateIgnoreBtn.Visibility = Visibility.Collapsed;
+            _updateProgressTrack.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (res.Latest is not null)
+        {
+            _latestRelease = res.Latest;
+            UpdateDialog.RenderChangelog(_changelogPanel, res.Latest.TagName, res.Latest.Body);
+        }
+
+        if (res.HasUpdate && res.Latest is not null)
+        {
+            string? readyPkg = !string.IsNullOrWhiteSpace(preloadedInstallerPath) && File.Exists(preloadedInstallerPath)
+                ? preloadedInstallerPath
+                : UpdateService.TryGetExistingCachedPackage(res.Latest);
+            _preloadedInstallerPath = readyPkg;
+
+            _updateTitleText.Text = $"发现新版本 {res.CurrentVersion} → {res.Latest.TagName}";
+            _updateCheckBtn.Visibility = Visibility.Collapsed;
+            _updateIgnoreBtn.Visibility = Visibility.Visible;
+            _updateProgressTrack.Visibility = Visibility.Collapsed;
+
+            if (!string.IsNullOrWhiteSpace(res.Latest.ZipDownloadUrl))
+            {
+                bool hasReadyInstaller = !string.IsNullOrWhiteSpace(readyPkg);
+                _updateStatusText.Text = hasReadyInstaller
+                    ? "安装包已在后台下载并校验完成，点击立即安装（不触碰本地打字数据）"
+                    : "可一键下载并自动完成升级，更新不触碰本地打字数据";
+                _updateApplyBtn.Content = hasReadyInstaller ? "立即安装" : "下载并更新";
+                _updateApplyBtn.IsEnabled = true;
+                _updateApplyBtn.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _updateStatusText.Text = "该版本未附带 Windows 自动安装包，请点击「打开发布页」手动下载";
+                _updateApplyBtn.Visibility = Visibility.Collapsed;
+            }
+
+            return;
+        }
+
+        _preloadedInstallerPath = null;
+        _updateTitleText.Text = UpdateService.GetDisplayVersionLabel();
+        _updateStatusText.Text = $"当前已是最新版本 {res.CurrentVersion}";
+        _updateCheckBtn.Visibility = Visibility.Visible;
+        _updateApplyBtn.Visibility = Visibility.Collapsed;
+        _updateIgnoreBtn.Visibility = Visibility.Collapsed;
+        _updateProgressTrack.Visibility = Visibility.Collapsed;
+    }
+
+    private async Task StartInstallUpdateAsync()
+    {
+        if (_updateBusy || _latestRelease is null)
+        {
+            return;
+        }
+
+        _updateBusy = true;
+        _updateApplyBtn.IsEnabled = false;
+        _updateApplyBtn.Content = "正在更新…";
+        _updateIgnoreBtn.IsEnabled = false;
+        _updateCheckBtn.IsEnabled = false;
+        SetUpdateProgress(0);
+
+        CancellationTokenSource cts = ReplaceUpdateCts();
+        Progress<UpdateProgress> progress = new(p =>
+        {
+            _updateStatusText.Text = p.Message;
+            SetUpdateProgress(p.Percent);
+        });
+
+        try
+        {
+            (bool ok, string msg) = !string.IsNullOrWhiteSpace(_preloadedInstallerPath) && File.Exists(_preloadedInstallerPath)
+                ? await UpdateService.ApplyDownloadedUpdateAsync(_latestRelease, _preloadedInstallerPath, progress, _b.OnRequestExitForUpdate, cts.Token)
+                : await UpdateService.DownloadAndApplyUpdateAsync(_latestRelease, progress, _b.OnRequestExitForUpdate, cts.Token);
+
+            _updateStatusText.Text = msg;
+            if (!ok)
+            {
+                _preloadedInstallerPath = null;
+                _updateProgressTrack.Visibility = Visibility.Collapsed;
+                _updateApplyBtn.Content = "重试下载";
+                _updateApplyBtn.IsEnabled = true;
+                _updateIgnoreBtn.IsEnabled = true;
+                _updateCheckBtn.IsEnabled = true;
+                _updateBusy = false;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            _updateBusy = false;
+        }
+    }
+
+    private void IgnoreCurrentLatestRelease()
+    {
+        if (_updateBusy || _latestRelease is null)
+        {
+            return;
+        }
+
+        string tag = _latestRelease.TagName;
+        _b.OnIgnoreUpdateVersion(tag);
+        _latestRelease = null;
+        _preloadedInstallerPath = null;
+        _updateTitleText.Text = UpdateService.GetDisplayVersionLabel();
+        _updateStatusText.Text = $"已忽略 {tag} 提醒，后续新版本仍会提示";
+        _updateApplyBtn.Visibility = Visibility.Collapsed;
+        _updateIgnoreBtn.Visibility = Visibility.Collapsed;
+        _updateCheckBtn.Visibility = Visibility.Visible;
+        _updateProgressTrack.Visibility = Visibility.Collapsed;
+    }
+
+    private void SetUpdateProgress(double? percent)
+    {
+        _updateProgressTrack.Visibility = Visibility.Visible;
+        double trackWidth = _updateProgressTrack.ActualWidth > 20 ? _updateProgressTrack.ActualWidth : 460;
+        if (percent is double p)
+        {
+            double clamped = Math.Clamp(p, 0, 100);
+            _updateProgressFill.Width = Math.Max(clamped > 0 ? 6 : 0, trackWidth * clamped / 100.0);
+        }
+        else
+        {
+            _updateProgressFill.Width = trackWidth * 0.35;
+        }
+    }
+
+    private void OpenReleasePage()
+    {
+        string url = _latestRelease?.HtmlUrl ?? UpdateService.ActiveReleasesPageUrl;
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            _updateStatusText.Text = $"无法打开浏览器：{ex.Message}";
+        }
+    }
+
+    private CancellationTokenSource ReplaceUpdateCts()
+    {
+        CancelPendingUpdate();
+        _updateOpCts = new CancellationTokenSource();
+        return _updateOpCts;
     }
 
     private InfoBar CreateRestartInfoBar()

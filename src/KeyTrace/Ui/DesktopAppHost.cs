@@ -285,7 +285,16 @@ internal static class DesktopAppHost
                 config.AutoDownloadUpdates = enabled;
                 SaveConfigSafe(config, baseDir);
             },
-            OnCheckUpdateNow: res => OpenUpdateDialog(res),
+            OnRequestExitForUpdate: () =>
+            {
+                collector.RequestStop();
+                Shutdown();
+            },
+            OnIgnoreUpdateVersion: tag =>
+            {
+                config.IgnoredUpdateVersion = tag;
+                SaveConfigSafe(config, baseDir);
+            },
             OnRestartNow: RestartApp);
 
         void OpenMainWindowOn(string? pageTag)
@@ -306,7 +315,6 @@ internal static class DesktopAppHost
 
                 mainWindow.TogglePauseRequested += collector.TogglePause;
                 mainWindow.OpenPracticeRequested += OpenPracticePage;
-                mainWindow.OpenSettingsRequested += OpenSettingsDialog;
             }
 
             mainWindow.SetPaused(collector.IsPaused);
@@ -318,27 +326,32 @@ internal static class DesktopAppHost
 
         void OpenMainWindow() => OpenMainWindowOn(null);
 
-        void OpenUpdateDialog(Updates.UpdateCheckResult? preloaded = null, string? preloadedInstallerPath = null)
+        void OpenUpdatesPage(
+            Updates.UpdateCheckResult? preloaded = null,
+            string? preloadedInstallerPath = null,
+            bool autoCheckIfNull = false)
         {
             if (exiting)
             {
                 return;
             }
 
-            UpdateDialog dialog = new(
-                () =>
-                {
-                    collector.RequestStop();
-                    Shutdown();
-                },
-                onIgnoreVersion: tag =>
-                {
-                    config.IgnoredUpdateVersion = tag;
-                    SaveConfigSafe(config, baseDir);
-                },
-                preloadedResult: preloaded,
-                preloadedInstallerPath: preloadedInstallerPath);
-            dialog.Show();
+            if (mainWindow is null)
+            {
+                mainWindow = new MainWindow(
+                    collector.DataDirectory,
+                    telemetry,
+                    isViewerMode: false,
+                    isPausedInitial: collector.IsPaused,
+                    settingsBindings: BuildSettingsBindings());
+
+                mainWindow.TogglePauseRequested += collector.TogglePause;
+                mainWindow.OpenPracticeRequested += OpenPracticePage;
+            }
+
+            mainWindow.SetPaused(collector.IsPaused);
+            mainWindow.SyncSettingsFromConfig(config);
+            mainWindow.OpenUpdatesPage(preloaded, preloadedInstallerPath, autoCheckIfNull);
         }
 
         void Shutdown()
@@ -400,7 +413,7 @@ internal static class DesktopAppHost
 
         tray.OpenWindowRequested += OpenMainWindow;
         tray.OpenSettingsRequested += OpenSettingsDialog;
-        tray.CheckUpdateRequested += () => OpenUpdateDialog(null);
+        tray.CheckUpdateRequested += () => OpenUpdatesPage(preloaded: null, preloadedInstallerPath: null, autoCheckIfNull: true);
         tray.ToggleMiniHudRequested += () => SetHudMode(config.HudMode == "hidden" ? "floating" : "hidden");
         tray.TogglePauseRequested += collector.TogglePause;
         tray.OpenWebPracticeRequested += OpenPracticePage;
@@ -533,7 +546,7 @@ internal static class DesktopAppHost
                         {
                             if (!exiting)
                             {
-                                OpenUpdateDialog(check, downloadedPath);
+                                OpenUpdatesPage(check, downloadedPath, autoCheckIfNull: false);
                             }
                         });
                     }

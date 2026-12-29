@@ -400,9 +400,10 @@ internal sealed class UpdateDialog : Window
                 target.Children.Add(new TextBlock
                 {
                     Text = heading,
+                    FontFamily = FluentThemeHost.CleanUiFont,
                     FontSize = 13,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = DarkTheme.TextBrush,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = FluentThemeHost.TextPrimary,
                     Margin = new Thickness(0, firstBlock ? 0 : 10, 0, 5),
                     TextWrapping = TextWrapping.Wrap,
                 });
