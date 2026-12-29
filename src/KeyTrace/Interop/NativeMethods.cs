@@ -33,7 +33,10 @@ internal static class NativeMethods
 
     // ---------- 窗口样式与 DWM ----------
     internal const uint WS_POPUP = 0x80000000;
+    internal const long WS_CAPTION = 0x00C00000;
+    internal const int GWL_STYLE = -16;
     internal const int GWL_EXSTYLE = -20;
+    internal const int WS_EX_TRANSPARENT = 0x00000020;
     internal const int WS_EX_NOACTIVATE = 0x08000000;
     internal const int WS_EX_TOOLWINDOW = 0x00000080;
     internal const int DWMWA_CLOAKED = 14;

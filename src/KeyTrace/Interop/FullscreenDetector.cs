@@ -52,10 +52,9 @@ internal static class FullscreenDetector
             return false;
         }
 
-        // 过滤不抢焦点的工具浮层 / 桌面小组件覆盖层
+        // 过滤工具浮层、鼠标穿透覆盖层与桌面小组件
         long exStyle = NativeMethods.GetWindowLongPtr(fg, NativeMethods.GWL_EXSTYLE).ToInt64();
-        if ((exStyle & (NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE)) ==
-            (NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE))
+        if ((exStyle & (NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_TRANSPARENT)) != 0)
         {
             return false;
         }
@@ -93,23 +92,44 @@ internal static class FullscreenDetector
             return false;
         }
 
-        NativeMethods.RECT mon = monitorInfo.rcMonitor;
-        bool coversMonitor = r.Left <= mon.Left &&
-                             r.Top <= mon.Top &&
-                             r.Right >= mon.Right &&
-                             r.Bottom >= mon.Bottom;
+        long style = NativeMethods.GetWindowLongPtr(fg, NativeMethods.GWL_STYLE).ToInt64();
+        return EvaluateFullscreenGeometry(r, monitorInfo.rcMonitor, monitorInfo.rcWork, style);
+    }
+
+    /// <summary>
+    /// 基于窗口矩形、屏幕物理区、工作区和窗口样式判定是否为全屏窗口：
+    /// - 必须完整覆盖屏幕物理边界 rcMonitor（普通有常驻任务栏时的最大化窗口底边仅到 rcWork，不会误判）
+    /// - 当任务栏开启自动隐藏（rcWork 与 rcMonitor 几乎重合）时，额外要求窗口不带标准标题栏（WS_CAPTION），
+    ///   避免普通最大化窗口误判为全屏；Chrome/Edge 全屏视频、F11 与游戏均不依赖 WS_EX_TOPMOST，不会因 Z-order 漏判。
+    /// </summary>
+    internal static bool EvaluateFullscreenGeometry(
+        NativeMethods.RECT windowRect,
+        NativeMethods.RECT monitorRect,
+        NativeMethods.RECT workRect,
+        long style)
+    {
+        bool coversMonitor = windowRect.Left <= monitorRect.Left &&
+                             windowRect.Top <= monitorRect.Top &&
+                             windowRect.Right >= monitorRect.Right &&
+                             windowRect.Bottom >= monitorRect.Bottom;
         if (!coversMonitor)
         {
             return false;
         }
 
-        // 如果传入了可见任务栏，确认前台窗口确实盖在任务栏之上（避免桌面组件/底层全尺寸窗误触发隐藏）
-        if (trayHwnd != IntPtr.Zero && NativeMethods.IsWindowVisible(trayHwnd))
+        // 若存在常驻任务栏（工作区显著小于整屏），窗口覆盖整屏即说明已压过任务栏区域
+        bool workShrinksMonitor =
+            workRect.Left > monitorRect.Left + 8 ||
+            workRect.Top > monitorRect.Top + 8 ||
+            workRect.Right < monitorRect.Right - 8 ||
+            workRect.Bottom < monitorRect.Bottom - 8;
+        if (workShrinksMonitor)
         {
-            return IsWindowAbove(fg, trayHwnd);
+            return true;
         }
 
-        return true;
+        // 自动隐藏任务栏时工作区近似等于整屏：要求无标准标题栏，区分真正全屏与普通最大化窗口
+        return (style & NativeMethods.WS_CAPTION) != NativeMethods.WS_CAPTION;
     }
 
     /// <summary>沿 GW_HWNDPREV 从 target 向上查找，确认 candidate 是否在 Z-order 上位于 target 之上。</summary>

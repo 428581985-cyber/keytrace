@@ -8,6 +8,7 @@ using KeyTrace.Bridge;
 using KeyTrace.Analysis;
 using KeyTrace.Collect;
 using KeyTrace.Control;
+using KeyTrace.Interop;
 using KeyTrace.Ui;
 using KeyTrace.Updates;
 
@@ -49,6 +50,7 @@ internal static class Program
         AppIconsTests();
         ImeConfigTests();
         CollectorFilterTests();
+        FullscreenDetectorTests();
         UpdateServiceTests();
         Task.Run(BridgeTests).GetAwaiter().GetResult();
 
@@ -1805,6 +1807,25 @@ internal static class Program
                 Directory.Delete(dir, recursive: true);
             }
         }
+    }
+
+    private static void FullscreenDetectorTests()
+    {
+        Section("FullscreenDetector");
+        NativeMethods.RECT mon = new() { Left = 0, Top = 0, Right = 2560, Bottom = 1600 };
+        NativeMethods.RECT workNormal = new() { Left = 0, Top = 0, Right = 2560, Bottom = 1528 };
+        NativeMethods.RECT workAutoHide = new() { Left = 0, Top = 0, Right = 2560, Bottom = 1598 };
+
+        NativeMethods.RECT maximizedNormal = new() { Left = -8, Top = -8, Right = 2568, Bottom = 1536 };
+        False("常驻任务栏下普通最大化窗口不判全屏", FullscreenDetector.EvaluateFullscreenGeometry(maximizedNormal, mon, workNormal, NativeMethods.WS_CAPTION));
+
+        NativeMethods.RECT browserVideoFullscreen = new() { Left = 0, Top = 0, Right = 2560, Bottom = 1600 };
+        True("常驻任务栏下浏览器全屏视频判为全屏", FullscreenDetector.EvaluateFullscreenGeometry(browserVideoFullscreen, mon, workNormal, 0));
+        True("常驻任务栏下覆盖整屏的自定义框架全屏窗判为全屏", FullscreenDetector.EvaluateFullscreenGeometry(browserVideoFullscreen, mon, workNormal, NativeMethods.WS_CAPTION));
+
+        NativeMethods.RECT maximizedAutoHide = new() { Left = -8, Top = -8, Right = 2568, Bottom = 1606 };
+        False("自动隐藏任务栏下带标题栏最大化窗口不误判全屏", FullscreenDetector.EvaluateFullscreenGeometry(maximizedAutoHide, mon, workAutoHide, NativeMethods.WS_CAPTION));
+        True("自动隐藏任务栏下无边框全屏视频判为全屏", FullscreenDetector.EvaluateFullscreenGeometry(browserVideoFullscreen, mon, workAutoHide, 0));
     }
 
     private sealed class StalledStream : Stream

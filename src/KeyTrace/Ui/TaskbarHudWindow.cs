@@ -38,6 +38,7 @@ internal sealed class TaskbarHudWindow : Window
     private bool _isHover;
     private long _lastPositionTick;
     private bool _reassertingTopmost;
+    private bool _suppressedForFullscreen;
     private readonly uint _taskbarCreatedMsg;
     private readonly DispatcherTimer _watchdogTimer;
 
@@ -152,7 +153,7 @@ internal sealed class TaskbarHudWindow : Window
         SizeChanged += (_, _) => SyncTaskbarPosition(force: true);
 
         _taskbarCreatedMsg = NativeMethods.RegisterWindowMessage("TaskbarCreated");
-        _watchdogTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _watchdogTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _watchdogTimer.Tick += (_, _) => SyncTaskbarPosition(force: false);
         _watchdogTimer.Start();
 
@@ -200,9 +201,6 @@ internal sealed class TaskbarHudWindow : Window
             WindowState = WindowState.Normal;
         }
 
-        Opacity = 1;
-        IntPtr hwnd = new WindowInteropHelper(this).Handle;
-        EnsureTopmost(hwnd, forceReassert: true);
         SyncTaskbarPosition(force: true);
     }
 
@@ -317,10 +315,12 @@ internal sealed class TaskbarHudWindow : Window
 
         // 当点击任务栏或托盘导致 Shell_TrayWnd 被提到 Z-order 最前时，
         // 立刻把自己拉回任务栏上方，避免出现“点击任务栏后状态条消失”。
-        if (msg == NativeMethods.WM_WINDOWPOSCHANGED && !_reassertingTopmost && IsVisible && Opacity > 0)
+        if (msg == NativeMethods.WM_WINDOWPOSCHANGED && !_reassertingTopmost && !_suppressedForFullscreen && IsVisible && Opacity > 0)
         {
             IntPtr trayHwnd = NativeMethods.FindWindow("Shell_TrayWnd", null);
-            if (trayHwnd != IntPtr.Zero && IsCoveredBy(hwnd, trayHwnd))
+            if (trayHwnd != IntPtr.Zero &&
+                !FullscreenDetector.IsFullscreenForeground(hwnd, trayHwnd) &&
+                IsCoveredBy(hwnd, trayHwnd))
             {
                 EnsureTopmost(hwnd, forceReassert: true);
             }
@@ -390,29 +390,20 @@ internal sealed class TaskbarHudWindow : Window
             WindowState = WindowState.Normal;
         }
 
+        IntPtr selfHwnd = new WindowInteropHelper(this).Handle;
         IntPtr trayHwnd = NativeMethods.FindWindow("Shell_TrayWnd", null);
         if (trayHwnd == IntPtr.Zero ||
             !NativeMethods.IsWindowVisible(trayHwnd) ||
-            !NativeMethods.GetWindowRect(trayHwnd, out NativeMethods.RECT trayRect))
+            !NativeMethods.GetWindowRect(trayHwnd, out NativeMethods.RECT trayRect) ||
+            IsTaskbarCollapsed(trayHwnd, trayRect) ||
+            FullscreenDetector.IsFullscreenForeground(selfHwnd, trayHwnd))
         {
+            SetSuppressed(selfHwnd, suppressed: true);
             return;
         }
 
-        IntPtr selfHwnd = new WindowInteropHelper(this).Handle;
-        if (FullscreenDetector.IsFullscreenForeground(selfHwnd, trayHwnd))
-        {
-            if (Opacity > 0)
-            {
-                Opacity = 0;
-            }
-
-            return;
-        }
-
-        if (Opacity < 1)
-        {
-            Opacity = 1;
-        }
+        bool restoredFromSuppressed = _suppressedForFullscreen;
+        SetSuppressed(selfHwnd, suppressed: false);
 
         double scaleX = 1.0;
         double scaleY = 1.0;
@@ -456,11 +447,64 @@ internal sealed class TaskbarHudWindow : Window
         if (selfHwnd != IntPtr.Zero)
         {
             bool covered = IsCoveredBy(selfHwnd, trayHwnd);
-            if (force || covered)
+            if (force || restoredFromSuppressed || covered)
             {
-                EnsureTopmost(selfHwnd, forceReassert: covered);
+                EnsureTopmost(selfHwnd, forceReassert: covered || restoredFromSuppressed);
             }
         }
+    }
+
+    private void SetSuppressed(IntPtr selfHwnd, bool suppressed)
+    {
+        if (_suppressedForFullscreen == suppressed &&
+            (suppressed ? Opacity == 0 : Opacity >= 1))
+        {
+            return;
+        }
+
+        _suppressedForFullscreen = suppressed;
+        IsHitTestVisible = !suppressed;
+        Opacity = suppressed ? 0 : 1;
+
+        if (selfHwnd != IntPtr.Zero)
+        {
+            long ex = NativeMethods.GetWindowLongPtr(selfHwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+            long nextEx = suppressed
+                ? (ex | NativeMethods.WS_EX_TRANSPARENT)
+                : (ex & ~NativeMethods.WS_EX_TRANSPARENT);
+            if (nextEx != ex)
+            {
+                NativeMethods.SetWindowLongPtr(selfHwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(nextEx));
+            }
+        }
+    }
+
+    private static bool IsTaskbarCollapsed(IntPtr trayHwnd, NativeMethods.RECT trayRect)
+    {
+        int w = trayRect.Right - trayRect.Left;
+        int h = trayRect.Bottom - trayRect.Top;
+        if (w <= 4 || h <= 4)
+        {
+            return true;
+        }
+
+        IntPtr mon = NativeMethods.MonitorFromWindow(trayHwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        if (mon == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        NativeMethods.MONITORINFO info = new() { cbSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.MONITORINFO>() };
+        if (!NativeMethods.GetMonitorInfo(mon, ref info))
+        {
+            return false;
+        }
+
+        NativeMethods.RECT m = info.rcMonitor;
+        // 自动隐藏任务栏缩出屏幕外（仅在边缘露出 <= 4px）时，跟随隐藏状态条
+        int visibleW = Math.Min(trayRect.Right, m.Right) - Math.Max(trayRect.Left, m.Left);
+        int visibleH = Math.Min(trayRect.Bottom, m.Bottom) - Math.Max(trayRect.Top, m.Top);
+        return visibleW <= 4 || visibleH <= 4;
     }
 
     /// <summary>
