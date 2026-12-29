@@ -14,6 +14,7 @@ internal enum StatsRange
 {
     Today,
     Days7,
+    Days30,
     All,
 }
 
@@ -143,6 +144,7 @@ internal static class DesktopStatsService
         {
             StatsRange.Today => today,
             StatsRange.Days7 => today.AddDays(-6),
+            StatsRange.Days30 => today.AddDays(-29),
             _ => null,
         };
 

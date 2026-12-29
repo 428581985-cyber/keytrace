@@ -24,6 +24,10 @@ internal static class FullscreenDetector
         "ForegroundStaging",
         "XamlExplorerHostIslandWindow",
         "TopLevelWindowForOverflowXamlIsland",
+        "Shell_InputSwitchTopLevelWindow",
+        "Xaml_WindowedPopupClass",
+        "EdgeUiInputTopWndClass",
+        "Windows.UI.Input.InputSite.WindowClass",
     };
 
     /// <summary>
@@ -38,6 +42,20 @@ internal static class FullscreenDetector
         }
 
         if (!NativeMethods.IsWindowVisible(fg) || NativeMethods.IsIconic(fg))
+        {
+            return false;
+        }
+
+        // 过滤 DWM Cloaked 隐形 UWP/WinUI 窗口（切换虚拟桌面或挂起应用时 IsWindowVisible 仍可能为 true）
+        if (NativeMethods.DwmGetWindowAttribute(fg, NativeMethods.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
+        {
+            return false;
+        }
+
+        // 过滤不抢焦点的工具浮层 / 桌面小组件覆盖层
+        long exStyle = NativeMethods.GetWindowLongPtr(fg, NativeMethods.GWL_EXSTYLE).ToInt64();
+        if ((exStyle & (NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE)) ==
+            (NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE))
         {
             return false;
         }
@@ -76,9 +94,42 @@ internal static class FullscreenDetector
         }
 
         NativeMethods.RECT mon = monitorInfo.rcMonitor;
-        return r.Left <= mon.Left &&
-               r.Top <= mon.Top &&
-               r.Right >= mon.Right &&
-               r.Bottom >= mon.Bottom;
+        bool coversMonitor = r.Left <= mon.Left &&
+                             r.Top <= mon.Top &&
+                             r.Right >= mon.Right &&
+                             r.Bottom >= mon.Bottom;
+        if (!coversMonitor)
+        {
+            return false;
+        }
+
+        // 如果传入了可见任务栏，确认前台窗口确实盖在任务栏之上（避免桌面组件/底层全尺寸窗误触发隐藏）
+        if (trayHwnd != IntPtr.Zero && NativeMethods.IsWindowVisible(trayHwnd))
+        {
+            return IsWindowAbove(fg, trayHwnd);
+        }
+
+        return true;
+    }
+
+    /// <summary>沿 GW_HWNDPREV 从 target 向上查找，确认 candidate 是否在 Z-order 上位于 target 之上。</summary>
+    internal static bool IsWindowAbove(IntPtr candidate, IntPtr target)
+    {
+        IntPtr cur = target;
+        for (int i = 0; i < 256; i++)
+        {
+            cur = NativeMethods.GetWindow(cur, NativeMethods.GW_HWNDPREV);
+            if (cur == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            if (cur == candidate)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

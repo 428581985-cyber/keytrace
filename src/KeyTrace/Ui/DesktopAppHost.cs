@@ -46,7 +46,6 @@ internal static class DesktopAppHost
         MainWindow? mainWindow = null;
         MiniHudWindow? miniHud = null;
         TaskbarHudWindow? taskbarHud = null;
-        SettingsDialog? settingsDialog = null;
         bool exiting = false;
         using CancellationTokenSource backgroundUpdateCts = new();
         using SemaphoreSlim updateWakeSignal = new(0, 1);
@@ -176,7 +175,7 @@ internal static class DesktopAppHost
                 }
             }
 
-            settingsDialog?.SyncFromConfig(config);
+            mainWindow?.SyncSettingsFromConfig(config);
         }
 
         void RestartApp()
@@ -209,110 +208,87 @@ internal static class DesktopAppHost
             Shutdown();
         }
 
-        void OpenSettingsDialog()
-        {
-            if (exiting)
+        MainWindowSettingsBindings BuildSettingsBindings() => new(
+            Config: config,
+            DataDirectory: baseDir,
+            InitialCaptureText: initialCaptureText,
+            InitialEnableHotkey: initialEnableHotkey,
+            OnHudModeChanged: SetHudMode,
+            OnMiniHudExpandedChanged: expanded =>
             {
-                return;
-            }
-
-            if (settingsDialog is not null)
+                config.MiniHudExpanded = expanded;
+                SaveConfigSafe(config, baseDir);
+                miniHud?.SetExpanded(expanded);
+                SyncMiniHudVisual();
+            },
+            OnHideLiveTextChanged: hide =>
             {
-                settingsDialog.SyncFromConfig(config);
-                if (settingsDialog.WindowState == WindowState.Minimized)
+                config.HideLiveText = hide;
+                SaveConfigSafe(config, baseDir);
+                miniHud?.SetHideLiveText(hide);
+                SyncMiniHudVisual();
+            },
+            OnResetHudPosition: () =>
+            {
+                config.MiniHudLeft = null;
+                config.MiniHudTop = null;
+                config.TaskbarHudOffsetX = 0;
+                SaveConfigSafe(config, baseDir);
+                if (config.HudMode == "floating" && miniHud is not null)
                 {
-                    settingsDialog.WindowState = WindowState.Normal;
+                    miniHud.Close();
+                    miniHud = null;
+                    SetHudMode("floating");
                 }
+                else if (config.HudMode == "taskbar" && taskbarHud is not null)
+                {
+                    taskbarHud.Close();
+                    taskbarHud = null;
+                    SetHudMode("taskbar");
+                }
+            },
+            OnStartSilentOnBootChanged: silent =>
+            {
+                config.StartSilentOnBoot = silent;
+                SaveConfigSafe(config, baseDir);
+            },
+            OnEnableGlobalHotkeyChanged: enabled =>
+            {
+                config.EnableGlobalHotkey = enabled;
+                SaveConfigSafe(config, baseDir);
+            },
+            OnOnlyRecordTextInputsChanged: enabled =>
+            {
+                config.OnlyRecordTextInputs = enabled;
+                SaveConfigSafe(config, baseDir);
+                collector.OnlyRecordTextInputs = enabled;
+            },
+            OnCaptureTextChanged: enabled =>
+            {
+                config.CaptureText = enabled;
+                SaveConfigSafe(config, baseDir);
+                SyncMiniHudVisual();
+            },
+            OnExclusionsChanged: list =>
+            {
+                config.ExtraExclusions = [.. list];
+                SaveConfigSafe(config, baseDir);
+                collector.Exclusions.SetExtra(config.ExtraExclusions);
+            },
+            OnAutoCheckUpdatesChanged: enabled =>
+            {
+                config.AutoCheckUpdates = enabled;
+                SaveConfigSafe(config, baseDir);
+            },
+            OnAutoDownloadUpdatesChanged: enabled =>
+            {
+                config.AutoDownloadUpdates = enabled;
+                SaveConfigSafe(config, baseDir);
+            },
+            OnCheckUpdateNow: res => OpenUpdateDialog(res),
+            OnRestartNow: RestartApp);
 
-                settingsDialog.Activate();
-                return;
-            }
-
-            settingsDialog = new SettingsDialog(
-                config,
-                dataDirectory: baseDir,
-                initialCaptureText: initialCaptureText,
-                initialEnableHotkey: initialEnableHotkey,
-                onHudModeChanged: SetHudMode,
-                onMiniHudExpandedChanged: expanded =>
-                {
-                    config.MiniHudExpanded = expanded;
-                    SaveConfigSafe(config, baseDir);
-                    miniHud?.SetExpanded(expanded);
-                    SyncMiniHudVisual();
-                },
-                onHideLiveTextChanged: hide =>
-                {
-                    config.HideLiveText = hide;
-                    SaveConfigSafe(config, baseDir);
-                    miniHud?.SetHideLiveText(hide);
-                    SyncMiniHudVisual();
-                },
-                onResetHudPosition: () =>
-                {
-                    config.MiniHudLeft = null;
-                    config.MiniHudTop = null;
-                    config.TaskbarHudOffsetX = 0;
-                    SaveConfigSafe(config, baseDir);
-                    if (config.HudMode == "floating" && miniHud is not null)
-                    {
-                        miniHud.Close();
-                        miniHud = null;
-                        SetHudMode("floating");
-                    }
-                    else if (config.HudMode == "taskbar" && taskbarHud is not null)
-                    {
-                        taskbarHud.Close();
-                        taskbarHud = null;
-                        SetHudMode("taskbar");
-                    }
-                },
-                onStartSilentOnBootChanged: silent =>
-                {
-                    config.StartSilentOnBoot = silent;
-                    SaveConfigSafe(config, baseDir);
-                },
-                onEnableGlobalHotkeyChanged: enabled =>
-                {
-                    config.EnableGlobalHotkey = enabled;
-                    SaveConfigSafe(config, baseDir);
-                },
-                onOnlyRecordTextInputsChanged: enabled =>
-                {
-                    config.OnlyRecordTextInputs = enabled;
-                    SaveConfigSafe(config, baseDir);
-                    collector.OnlyRecordTextInputs = enabled;
-                },
-                onCaptureTextChanged: enabled =>
-                {
-                    config.CaptureText = enabled;
-                    SaveConfigSafe(config, baseDir);
-                    SyncMiniHudVisual();
-                },
-                onExclusionsChanged: list =>
-                {
-                    config.ExtraExclusions = [.. list];
-                    SaveConfigSafe(config, baseDir);
-                    collector.Exclusions.SetExtra(config.ExtraExclusions);
-                },
-                onAutoCheckUpdatesChanged: enabled =>
-                {
-                    config.AutoCheckUpdates = enabled;
-                    SaveConfigSafe(config, baseDir);
-                },
-                onAutoDownloadUpdatesChanged: enabled =>
-                {
-                    config.AutoDownloadUpdates = enabled;
-                    SaveConfigSafe(config, baseDir);
-                },
-                onCheckUpdateNow: res => OpenUpdateDialog(res),
-                onRestartNow: RestartApp);
-            settingsDialog.Closed += (_, _) => settingsDialog = null;
-            settingsDialog.Show();
-            settingsDialog.Activate();
-        }
-
-        void OpenMainWindow()
+        void OpenMainWindowOn(string? pageTag)
         {
             if (exiting)
             {
@@ -325,7 +301,8 @@ internal static class DesktopAppHost
                     collector.DataDirectory,
                     telemetry,
                     isViewerMode: false,
-                    isPausedInitial: collector.IsPaused);
+                    isPausedInitial: collector.IsPaused,
+                    settingsBindings: BuildSettingsBindings());
 
                 mainWindow.TogglePauseRequested += collector.TogglePause;
                 mainWindow.OpenPracticeRequested += OpenPracticePage;
@@ -333,8 +310,13 @@ internal static class DesktopAppHost
             }
 
             mainWindow.SetPaused(collector.IsPaused);
-            mainWindow.BringToFront();
+            mainWindow.SyncSettingsFromConfig(config);
+            mainWindow.BringToFront(pageTag);
         }
+
+        void OpenSettingsDialog() => OpenMainWindowOn(MainWindow.TagSettingsGeneral);
+
+        void OpenMainWindow() => OpenMainWindowOn(null);
 
         void OpenUpdateDialog(Updates.UpdateCheckResult? preloaded = null, string? preloadedInstallerPath = null)
         {
@@ -391,12 +373,6 @@ internal static class DesktopAppHost
             {
                 taskbarHud.Close();
                 taskbarHud = null;
-            }
-
-            if (settingsDialog is not null)
-            {
-                settingsDialog.Close();
-                settingsDialog = null;
             }
 
             if (mainWindow is not null)
@@ -656,7 +632,12 @@ internal static class DesktopAppHost
         return 0;
     }
 
-    private static Application EnsureWpfApp() => Application.Current ?? new Application();
+    private static Application EnsureWpfApp()
+    {
+        Application app = Application.Current ?? new Application();
+        FluentThemeHost.EnsureInitialized(app);
+        return app;
+    }
 
     private static MiniHudWindow CreateMiniHud(
         UserConfig config,

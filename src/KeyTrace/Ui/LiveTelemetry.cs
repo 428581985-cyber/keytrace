@@ -85,6 +85,7 @@ internal sealed class LiveTelemetry
     private readonly object _gate = new();
     private readonly List<long> _windowTimestamps = [];
     private readonly List<long> _liveKeyTimestamps = [];
+    private readonly List<(long Ts, int Vk, bool IsMiss)> _liveKeyDeltas = [];
     private readonly LinkedList<LiveFeedItem> _feed = new();
     private readonly StringBuilder _wordChars = new(MaxWordBufferChars);
     private readonly Dictionary<int, (char DeletedChar, string DeletedDisplay, long BsTs, int RunLen)> _deletedByPos = [];
@@ -118,6 +119,16 @@ internal sealed class LiveTelemetry
     private string? _lastCorrectionCompact;
     private long? _lastCorrectionTs;
 
+    private string _hmPrevSid = "";
+    private long _hmPrevTs;
+    private int _hmPrevVk;
+    private bool _hmPrevTypable;
+    private int _hmBsRun;
+    private int _hmDeletedVk;
+    private long _hmBsTs;
+    private int? _lastPressedVk;
+    private long _lastPressedTs;
+
     private string? _tailedFilePath;
     private long _tailOffset;
     private bool _tailInitialized;
@@ -131,10 +142,12 @@ internal sealed class LiveTelemetry
             if (upToTs is long cutoff)
             {
                 _liveKeyTimestamps.RemoveAll(t => t <= cutoff);
+                _liveKeyDeltas.RemoveAll(x => x.Ts <= cutoff);
             }
             else
             {
                 _liveKeyTimestamps.Clear();
+                _liveKeyDeltas.Clear();
             }
         }
     }
@@ -245,6 +258,35 @@ internal sealed class LiveTelemetry
         }
     }
 
+    public (Dictionary<int, int> HitsDelta, Dictionary<int, int> MissesDelta, int? ActiveVk) SnapshotKeyDeltas(
+        long afterTs,
+        long? nowTs = null)
+    {
+        long now = nowTs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        lock (_gate)
+        {
+            RollDayIfNeeded(DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeMilliseconds(now).ToLocalTime().Date));
+            Dictionary<int, int> hits = [];
+            Dictionary<int, int> misses = [];
+            foreach ((long ts, int vk, bool isMiss) in _liveKeyDeltas)
+            {
+                if (ts <= afterTs)
+                {
+                    continue;
+                }
+
+                hits[vk] = hits.GetValueOrDefault(vk) + 1;
+                if (isMiss)
+                {
+                    misses[vk] = misses.GetValueOrDefault(vk) + 1;
+                }
+            }
+
+            int? activeVk = _lastPressedVk is int pvk && now - _lastPressedTs <= 380 ? pvk : null;
+            return (hits, misses, activeVk);
+        }
+    }
+
     public LiveTelemetrySnapshot Snapshot(long? nowTs = null)
     {
         long now = nowTs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -307,6 +349,21 @@ internal sealed class LiveTelemetry
                 _lastEventTs = Math.Max(_lastEventTs ?? 0, effectiveTs);
                 _liveKeyTimestamps.Add(effectiveTs);
                 _sessionKeystrokes++;
+                if (vk > 0)
+                {
+                    RecordHeatmapFrequencyOnlyKey(effectiveTs, vk);
+                }
+
+                return;
+            }
+
+            if (ev == "km")
+            {
+                if (vk > 0)
+                {
+                    RecordHeatmapFrequencyOnlyKey(effectiveTs, vk);
+                }
+
                 return;
             }
 
@@ -323,6 +380,7 @@ internal sealed class LiveTelemetry
                 _lastEventTs = Math.Max(_lastEventTs ?? 0, effectiveTs);
                 _liveKeyTimestamps.Add(effectiveTs);
                 _sessionKeystrokes++;
+                RecordHeatmapLiveKey(effectiveTs, vk, sid);
 
                 bool isImePaging = IsImeCandidatePagingKey(vk, mods, effectiveTs, sid);
                 if (!isImePaging && IsSpeedKey(vk))
@@ -1194,5 +1252,85 @@ internal sealed class LiveTelemetry
         _currentDay = day;
         _seededTodayBase = 0;
         _liveKeyTimestamps.Clear();
+        _liveKeyDeltas.Clear();
+    }
+
+    private void RecordHeatmapFrequencyOnlyKey(long ts, int vk)
+    {
+        if (KeyHeatmapService.IsNumpadVk(vk))
+        {
+            return;
+        }
+
+        int normVk = KeyHeatmapService.NormalizeVk(vk);
+        _lastPressedVk = normVk;
+        _lastPressedTs = ts;
+        _hmBsRun = 0;
+        _hmDeletedVk = 0;
+        _hmPrevTypable = false;
+        _liveKeyDeltas.Add((ts, normVk, false));
+    }
+
+    private void RecordHeatmapLiveKey(long ts, int vk, string sid)
+    {
+        if (KeyHeatmapService.IsNumpadVk(vk))
+        {
+            return;
+        }
+
+        int normVk = KeyHeatmapService.NormalizeVk(vk);
+        _lastPressedVk = normVk;
+        _lastPressedTs = ts;
+
+        bool sameSession = sid.Length > 0 && sid == _hmPrevSid && _hmPrevTs > 0;
+        long deltaMs = sameSession ? ts - _hmPrevTs : -1;
+        if (!sameSession)
+        {
+            _hmBsRun = 0;
+            _hmDeletedVk = 0;
+            _hmPrevTypable = false;
+        }
+
+        if (normVk == VkBackspace)
+        {
+            if (sameSession && _hmPrevTypable && deltaMs is > 0 and <= 4_000)
+            {
+                _hmBsRun++;
+                if (_hmBsRun == 1)
+                {
+                    _hmDeletedVk = _hmPrevVk;
+                    _hmBsTs = ts;
+                }
+            }
+            else
+            {
+                _hmBsRun = 0;
+                _hmDeletedVk = 0;
+            }
+
+            _liveKeyDeltas.Add((ts, normVk, false));
+            _hmPrevSid = sid;
+            _hmPrevTs = ts;
+            _hmPrevVk = normVk;
+            _hmPrevTypable = false;
+            return;
+        }
+
+        KeyRole role = KeyCatalog.Role(normVk);
+        bool isTypable = role is KeyRole.Letter or KeyRole.Digit or KeyRole.Symbol;
+        bool isMiss = isTypable
+            && _hmBsRun == 1
+            && _hmDeletedVk != 0
+            && _hmDeletedVk != normVk
+            && (ts - _hmBsTs) is > 0 and <= 4_000;
+
+        _liveKeyDeltas.Add((ts, normVk, isMiss));
+
+        _hmBsRun = 0;
+        _hmDeletedVk = 0;
+        _hmPrevSid = sid;
+        _hmPrevTs = ts;
+        _hmPrevVk = normVk;
+        _hmPrevTypable = isTypable;
     }
 }

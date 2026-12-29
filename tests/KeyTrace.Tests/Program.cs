@@ -44,6 +44,7 @@ internal static class Program
         ExclusionListTests();
         LiveTelemetryTests();
         DesktopStatsServiceTests();
+        KeyHeatmapTests();
         ControlSignalsTests();
         AppIconsTests();
         ImeConfigTests();
@@ -1622,6 +1623,188 @@ internal static class Program
         }
 
         True("流式下载空闲超时正确触发 TimeoutException", idleTimedOut);
+    }
+
+    private static void KeyHeatmapTests()
+    {
+        Section("KeyHeatmap");
+
+        // 1) 校验 ANSI 60% 布局每一行总宽精确为 15.0u
+        for (int row = 0; row < 5; row++)
+        {
+            double sum = KeyHeatmapService.AnsiLayout.Where(k => k.Row == row).Sum(k => k.WidthUnits);
+            True($"ANSI 第 {row} 行宽度总和为 15.0u ({sum:0.##})", Math.Abs(sum - 15.0) < 0.001);
+        }
+
+        // 2) 校验与网页端 HeatmapLayer 一致的归一化公式
+        System.Collections.Generic.Dictionary<int, double> norm = KeyHeatmapService.NormalizePositive([(65, 10), (66, 30), (67, 50), (68, 0)]);
+        Eq("最小值归一化为 0", "0.00", norm[65].ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+        Eq("中值归一化为 0.5", "0.50", norm[66].ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+        Eq("最大值归一化为 1", "1.00", norm[67].ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+        False("零值不参与正值归一化", norm.ContainsKey(68));
+
+        System.Collections.Generic.Dictionary<int, double> normEqual = KeyHeatmapService.NormalizePositive([(65, 12), (66, 12)]);
+        Eq("全相等正值归一化为 0.5", "0.50", normEqual[65].ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+
+        // 3) 零明文事件日志下的击键/错键/失误率与 A-Z 直方图统计
+        string dir = Path.Combine(Path.GetTempPath(), "keytrace-hm-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            DateOnly today = DateOnly.FromDateTime(DateTime.Now);
+            long t0 = new DateTimeOffset(today.ToDateTime(new TimeOnly(11, 0))).ToUnixTimeMilliseconds();
+            long mono = 1000;
+            System.Collections.Generic.List<string> lines = [];
+
+            string Kd(long ts, long m, int vk, int sc, int mods = 0) => new KeyEvent
+            {
+                Ts = ts,
+                Mono = m,
+                Ev = "kd",
+                Vk = vk,
+                Sc = sc,
+                Mods = mods,
+                Exe = "Code.exe",
+                Sid = "s1",
+            }.ToJsonLine();
+
+            // 10 次 A 键正常击键
+            for (int i = 0; i < 10; i++)
+            {
+                t0 += 150; mono += 150;
+                lines.Add(Kd(t0, mono, 'A', 30));
+            }
+
+            // 2 次误按 Q -> Backspace -> 改按 W（零明文纠错：W 记 2 次 miss，共 2 次 hit，ratio = 1.0；再补 2 次正常 W -> 共 4 hit / 2 miss -> 0.5）
+            for (int i = 0; i < 2; i++)
+            {
+                t0 += 180; mono += 180;
+                lines.Add(Kd(t0, mono, 'Q', 16));
+                t0 += 140; mono += 140;
+                lines.Add(Kd(t0, mono, 8, 14));
+                t0 += 160; mono += 160;
+                lines.Add(Kd(t0, mono, 'W', 17));
+            }
+
+            for (int i = 0; i < 2; i++)
+            {
+                t0 += 160; mono += 160;
+                lines.Add(Kd(t0, mono, 'W', 17));
+            }
+
+            // 快捷键 Ctrl+C、纯修饰键 LCtrl(km) 与非文本 kc 计入频次热力图，但绝不计入失误率；合成事件 sc=0 仍被过滤
+            t0 += 100; mono += 100;
+            lines.Add(new KeyEvent { Ts = t0, Mono = mono, Ev = "km", Vk = 162, Sc = 29 }.ToJsonLine());
+            t0 += 80; mono += 80;
+            lines.Add(new KeyEvent { Ts = t0, Mono = mono, Ev = "kc", Vk = 'C', Sc = 46 }.ToJsonLine());
+            // 小键盘按键（如 Num 1 = 97、Num + = 107）不纳入热力图与榜单统计
+            t0 += 80; mono += 80;
+            lines.Add(Kd(t0, mono, 97, 79));
+            t0 += 80; mono += 80;
+            lines.Add(Kd(t0, mono, 107, 78));
+            t0 += 100; mono += 100;
+            lines.Add(Kd(t0, mono, 'Z', 0, mods: 0));
+
+            File.WriteAllLines(Path.Combine(dir, $"{today:yyyy-MM-dd}.jsonl"), lines);
+
+            // 左右修饰键硬件区分校验
+            Eq("左 Shift 识别为 160", "160", RawInputCollector.ResolveExactVk(16, 0x2A, 0).ToString());
+            Eq("右 Shift 识别为 161", "161", RawInputCollector.ResolveExactVk(16, 0x36, 0).ToString());
+            Eq("左 Ctrl 识别为 162", "162", RawInputCollector.ResolveExactVk(17, 0x1D, 0).ToString());
+            Eq("右 Ctrl 识别为 163", "163", RawInputCollector.ResolveExactVk(17, 0x1D, KeyTrace.Interop.NativeMethods.RI_KEY_E0).ToString());
+            Eq("左 Alt 识别为 164", "164", RawInputCollector.ResolveExactVk(18, 0x38, 0).ToString());
+            Eq("右 Alt 识别为 165", "165", RawInputCollector.ResolveExactVk(18, 0x38, KeyTrace.Interop.NativeMethods.RI_KEY_E0).ToString());
+
+            KeyHeatmapSnapshot snap = KeyHeatmapService.LoadCore(dir, StatsRange.Today);
+            Eq("A–Z 直方图固定 26 项", "26", snap.LetterHistogram.Count.ToString());
+            Eq("A 键击键计数正确", "10", snap.ByVk['A'].Hits.ToString());
+            Eq("W 键击键计数为 4", "4", snap.ByVk['W'].Hits.ToString());
+            Eq("W 键零明文错键计数为 2", "2", snap.ByVk['W'].Misses.ToString());
+            Eq("W 键失误/命中率为 0.50", "0.50", snap.ByVk['W'].MissRatio.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+            Eq("LCtrl 修饰键计入频次", "1", snap.ByVk[162].Hits.ToString());
+            Eq("LCtrl 修饰键不计失误", "0", snap.ByVk[162].Misses.ToString());
+            Eq("Ctrl+C 快捷键计入频次", "1", snap.ByVk['C'].Hits.ToString());
+            Eq("Ctrl+C 快捷键不计失误", "0", snap.ByVk['C'].Misses.ToString());
+            False("sc=0 合成事件不计入热力图", snap.ByVk.ContainsKey('Z'));
+            False("小键盘数字 97 不计入热力图与榜单", snap.ByVk.ContainsKey(97) || snap.ByVk.ContainsKey('1'));
+            False("小键盘加号 107 不计入热力图与榜单", snap.ByVk.ContainsKey(107));
+            True("高频 Top 榜首为 A", snap.TopHitKeys.Count > 0 && snap.TopHitKeys[0].Vk == 'A');
+            True("高失误率榜首为 W", snap.TopMissRatioKeys.Count > 0 && snap.TopMissRatioKeys[0].Vk == 'W');
+            True("迟疑榜返回有效延迟键", snap.TopLatencyKeys.Count > 0 && snap.TopLatencyKeys[0].MedianIkiMs > 0);
+            Eq("小键盘加号不再显示 vk107", "Num +", KeyCatalog.Name(107));
+            Eq("单日历史跨度为 1 天", "1", KeyHeatmapService.GetHistorySpanDays(dir).ToString());
+
+            // 4) 实时增量合并校验（只合并 MaxTodayEventTs 之后的实时事件）
+            LiveTelemetry live = new();
+            live.Observe(new KeyEvent { Ts = snap.MaxTodayEventTs, Mono = mono - 200, Ev = "kd", Vk = 'A', Sc = 30, Exe = "Code.exe", Sid = "s1" });
+            live.Observe(new KeyEvent { Ts = snap.MaxTodayEventTs + 200, Mono = mono + 200, Ev = "kd", Vk = 'E', Sc = 18, Exe = "Code.exe", Sid = "s1" });
+            live.Observe(new KeyEvent { Ts = snap.MaxTodayEventTs + 350, Mono = mono + 350, Ev = "kd", Vk = 8, Sc = 14, Exe = "Code.exe", Sid = "s1" });
+            live.Observe(new KeyEvent { Ts = snap.MaxTodayEventTs + 500, Mono = mono + 500, Ev = "kd", Vk = 'R', Sc = 19, Exe = "Code.exe", Sid = "s1" });
+
+            (System.Collections.Generic.Dictionary<int, int> dHits, System.Collections.Generic.Dictionary<int, int> dMisses, int? activeVk) =
+                live.SnapshotKeyDeltas(snap.MaxTodayEventTs, nowTs: snap.MaxTodayEventTs + 600);
+            Eq("实时增量过滤掉已落盘旧事件", "0", dHits.GetValueOrDefault('A').ToString());
+            Eq("实时增量记录 R 键 hit", "1", dHits.GetValueOrDefault('R').ToString());
+            Eq("实时增量记录 R 键 miss", "1", dMisses.GetValueOrDefault('R').ToString());
+            Eq("实时高亮键位为 R", ((int)'R').ToString(), (activeVk ?? 0).ToString());
+
+            KeyHeatmapSnapshot merged = KeyHeatmapService.MergeLiveDelta(snap, dHits, dMisses);
+            Eq("合并后 R 键 hit 为 1", "1", merged.ByVk['R'].Hits.ToString());
+            Eq("合并后 R 键 miss 为 1", "1", merged.ByVk['R'].Misses.ToString());
+            Eq("合并后 R 键失误率为 1.00", "1.00", merged.ByVk['R'].MissRatio.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+
+            // 5) 连续高斯地形场平滑性 + 按天缓存失效校验
+            float[] field = new float[KeyboardHeatmapControl.FieldWidth * KeyboardHeatmapControl.FieldHeight];
+            KeyboardHeatmapControl.StampGaussian(field, 60, 40, 1.0f);
+            KeyboardHeatmapControl.StampGaussian(field, 76, 40, 1.0f);
+            float peakVal = field[40 * KeyboardHeatmapControl.FieldWidth + 60];
+            float bridgeVal = field[40 * KeyboardHeatmapControl.FieldWidth + 68];
+            float farVal = field[40 * KeyboardHeatmapControl.FieldWidth + 140];
+            True($"高斯地形场峰值 > 0 ({peakVal:0.00})", peakVal > 0.9f);
+            True($"相邻两键中点平滑衔接隆起 ({bridgeVal:0.00})", bridgeVal > 0.5f && bridgeVal <= peakVal * 2.0f);
+            True("远处地形归零", farVal < 0.001f);
+
+            // 再次读取命中缓存，且追加写入新事件后自动刷新缓存
+            KeyHeatmapSnapshot cachedSnap = KeyHeatmapService.LoadCore(dir, StatsRange.Today);
+            Eq("缓存读取结果一致", snap.TotalHits.ToString(), cachedSnap.TotalHits.ToString());
+            t0 += 160; mono += 160;
+            File.AppendAllLines(Path.Combine(dir, $"{today:yyyy-MM-dd}.jsonl"), [Kd(t0, mono, 'A', 30)]);
+            KeyHeatmapSnapshot refreshedSnap = KeyHeatmapService.LoadCore(dir, StatsRange.Today);
+            Eq("文件增长后缓存自动失效并读取新击键", (snap.ByVk['A'].Hits + 1).ToString(), refreshedSnap.ByVk['A'].Hits.ToString());
+
+            // 6) WPF STA 离屏渲染与 PNG 导出卡片冒烟测试
+            string pngPath = Path.Combine(dir, "heatmap-card.png");
+            Exception? wpfErr = null;
+            Thread sta = new(() =>
+            {
+                try
+                {
+                    KeyboardHeatmapControl.ExportCardPng(pngPath, merged, HeatmapDisplayMode.Frequency, "今日", "连续热力");
+                }
+                catch (Exception ex)
+                {
+                    wpfErr = ex;
+                }
+            });
+            sta.SetApartmentState(ApartmentState.STA);
+            sta.Start();
+            sta.Join();
+
+            True($"PNG 卡片导出无异常 ({wpfErr?.Message ?? "ok"})", wpfErr is null);
+            True("导出 PNG 文件存在且非空", File.Exists(pngPath) && new FileInfo(pngPath).Length > 1024);
+            if (File.Exists(pngPath))
+            {
+                byte[] magic = File.ReadAllBytes(pngPath).Take(4).ToArray();
+                True("导出文件头为标准 PNG 魔数", magic.Length == 4 && magic[0] == 0x89 && magic[1] == 0x50 && magic[2] == 0x4E && magic[3] == 0x47);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
     }
 
     private sealed class StalledStream : Stream

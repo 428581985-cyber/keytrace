@@ -54,6 +54,14 @@ internal sealed class KeyEvent
             sb.Append(",\"sc\":").Append(Sc.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"mods\":").Append(Mods.ToString(CultureInfo.InvariantCulture));
         }
+        else if (Ev is "kc" or "km" && Vk > 0)
+        {
+            sb.Append(",\"vk\":").Append(Vk.ToString(CultureInfo.InvariantCulture));
+            if (Sc > 0)
+            {
+                sb.Append(",\"sc\":").Append(Sc.ToString(CultureInfo.InvariantCulture));
+            }
+        }
 
         sb.Append(",\"pid\":").Append(Pid.ToString(CultureInfo.InvariantCulture));
         sb.Append(",\"exe\":").Append(Quote(Exe));

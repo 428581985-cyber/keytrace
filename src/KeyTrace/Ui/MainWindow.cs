@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -10,96 +12,264 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Threading;
+using Microsoft.Win32;
+using KeyTrace.Collect;
 using KeyTrace.Interop;
+using Wpf.Ui.Abstractions;
+using Wpf.Ui.Animations;
+using Wpf.Ui.Controls;
+using WpfButton = Wpf.Ui.Controls.Button;
+using WpfTextBlock = System.Windows.Controls.TextBlock;
 
 namespace KeyTrace.Ui;
 
 /// <summary>
-/// KeyTrace 极简桌面主窗口：仅展示今日实时击键总数与今日分时段（00–23 时）击键柱状图。
+/// 原生 Windows 11 Fluent 2（WPF-UI）统一主窗口：
+/// - 真 Mica 云母背景 + 融合标题栏（ExtendsContentIntoTitleBar）
+/// - 原生 NavigationView（含左缘强调色指示条滑动 + FadeInWithSlide 页面过渡动效）
+/// - 完整融合「统计分析（热力图 / 榜单 / 直方图）」与「设置（常规 / 状态显示 / 录制与隐私 / 版本与更新）」
+/// - 严格遵循 docs/ui-design-system.md：严禁容器套容器，单页单一职责
 /// </summary>
-internal sealed class MainWindow : Window
+internal sealed class MainWindow : FluentWindow
 {
-    private static readonly SolidColorBrush ActiveHourBrush = CreateFrozenBrush(0x5E, 0xE0, 0x8A);
+    internal const string TagHeatmap = "heatmap";
+    internal const string TagRanks = "ranks";
+    internal const string TagHistogram = "histogram";
+    internal const string TagSettingsGeneral = "settings-general";
+    internal const string TagSettingsDisplay = "settings-display";
+    internal const string TagSettingsPrivacy = "settings-privacy";
+    internal const string TagSettingsUpdates = "settings-updates";
+
+    private sealed class HeatmapNavPage : ContentControl { }
+    private sealed class RanksNavPage : ContentControl { }
+    private sealed class HistogramNavPage : ContentControl { }
+    private sealed class SettingsGeneralNavPage : ContentControl { }
+    private sealed class SettingsDisplayNavPage : ContentControl { }
+    private sealed class SettingsPrivacyNavPage : ContentControl { }
+    private sealed class SettingsUpdatesNavPage : ContentControl { }
+
+    private sealed class DictionaryPageProvider(Dictionary<Type, object> pages) : INavigationViewPageProvider
+    {
+        public object? GetPage(Type pageType) => pages.GetValueOrDefault(pageType);
+    }
 
     private readonly string _eventsDir;
     private readonly LiveTelemetry _telemetry;
     private readonly bool _isViewerMode;
+    private readonly IntegratedSettingsController? _settingsController;
 
+    private readonly NavigationView _navView;
     private readonly Ellipse _statusDot;
-    private readonly TextBlock _statusText;
-    private readonly Button _practiceBtn;
-    private readonly Button _settingsBtn;
-    private readonly Button _actionBtn;
-    private readonly TextBlock _dateText;
-    private readonly TextBlock _countValueText;
-    private readonly TextBlock _peakText;
-    private readonly Grid _barsPlotGrid;
-    private readonly Grid[] _barSlots = new Grid[24];
-    private readonly Border[] _bars = new Border[24];
+    private readonly WpfTextBlock _statusText;
+    private readonly WpfTextBlock _todayCountText;
+    private readonly NavigationViewItem _pauseFooterItem;
+
+    // 同步三页的时间范围下拉框
+    private readonly ComboBox _heatmapRangeCombo;
+    private readonly ComboBox _heatmapModeCombo;
+    private readonly ComboBox _ranksRangeCombo;
+    private readonly ComboBox _ranksCatCombo;
+    private readonly WpfButton _ranksSortBtn;
+    private readonly ComboBox _histRangeCombo;
+
+    // 核心统计控件
+    private readonly KeyboardHeatmapControl _keyboardHeatmap;
+    private readonly WpfTextBlock _inspectorTitleText;
+    private readonly WpfTextBlock _statHitsValue;
+    private readonly WpfTextBlock _statErrorRateValue;
+    private readonly WpfTextBlock _statSpeedValue;
+    private readonly KeyLeaderboardControl _leaderboard;
+    private readonly KeyFrequencyHistogramControl _keyHistogram;
+
+    private int? _inspectedHoverVk;
+    private int? _inspectedPinnedVk;
 
     private readonly DispatcherTimer _liveTimer;
     private readonly DispatcherTimer _diskTimer;
 
     private DateOnly _diskDay = DateOnly.FromDateTime(DateTime.Now);
     private long _diskBaseTotal;
-    private readonly int[] _diskHourly = new int[24];
+
+    private string _activePageTag = TagHeatmap;
+    private StatsRange _selectedRange = StatsRange.Days7;
+    private bool _has30DaysOption;
+    private HeatmapDisplayMode _heatmapMode = HeatmapDisplayMode.Frequency;
+    private LeaderboardCategory _rankCategory = LeaderboardCategory.Frequency;
+    private bool _rankSortAscending;
+
+    private KeyHeatmapSnapshot? _diskHeatmap;
+    private KeyHeatmapSnapshot? _lastDisplayedHeatmap;
+    private CancellationTokenSource? _heatmapLoadCts;
+    private int _lastLiveDeltaHash;
+    private int? _lastActiveVk;
 
     private bool _paused;
     private bool _isLoading;
+    private bool _syncingCombos;
+    private bool _navInitialized;
+    private string _pendingNavTag = TagHeatmap;
     private long _lastRenderedTotal = -1;
-    private int _lastRenderedHour = -1;
-    private readonly int[] _lastRenderedHourly = new int[24];
 
     public MainWindow(
         string eventsDir,
         LiveTelemetry telemetry,
         bool isViewerMode,
-        bool isPausedInitial)
+        bool isPausedInitial,
+        MainWindowSettingsBindings? settingsBindings = null)
     {
+        if (Application.Current is not null)
+        {
+            FluentThemeHost.EnsureInitialized(Application.Current);
+        }
+
         _eventsDir = eventsDir;
         _telemetry = telemetry;
         _isViewerMode = isViewerMode;
         _paused = isPausedInitial;
 
         Title = isViewerMode ? "KeyTrace (只读)" : "KeyTrace";
-        Width = 480;
-        Height = 368;
-        MinWidth = 420;
-        MinHeight = 320;
+        Width = 1000;
+        Height = 640;
+        MinWidth = 840;
+        MinHeight = 560;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        ExtendsContentIntoTitleBar = true;
+        WindowBackdropType = WindowBackdropType.None;
+        WindowCornerPreference = WindowCornerPreference.Round;
+        Background = FluentThemeHost.ShellCharcoal;
+        Foreground = FluentThemeHost.TextPrimary;
+        FontFamily = FluentThemeHost.CleanUiFont;
 
         if (AppIcons.LoadWindowIcon() is ImageSource appIcon)
         {
             Icon = appIcon;
         }
 
-        DarkTheme.ApplyDarkTitleBar(this);
-        DarkTheme.ApplyWindowResources(this);
-
         _statusDot = new Ellipse { Width = 7, Height = 7, VerticalAlignment = VerticalAlignment.Center };
-        _statusText = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(5, 0, 0, 0) };
-
-        _practiceBtn = DarkTheme.CreateButton("开始练习", primary: true, compact: true);
-        _practiceBtn.Padding = new Thickness(10, 4, 10, 4);
-        _practiceBtn.Margin = new Thickness(0, 0, 6, 0);
-        _practiceBtn.ToolTip = "在浏览器中打开打字练习页面";
-        _practiceBtn.Click += (_, _) => OpenPracticeRequested?.Invoke();
-
-        _settingsBtn = DarkTheme.CreateButton("设置", primary: false, compact: true);
-        _settingsBtn.Padding = new Thickness(10, 4, 10, 4);
-        _settingsBtn.Margin = new Thickness(0, 0, 6, 0);
-        _settingsBtn.ToolTip = "打开设置";
-        _settingsBtn.Click += (_, _) => OpenSettingsRequested?.Invoke();
-
-        _actionBtn = DarkTheme.CreateButton(isViewerMode ? "升级后台" : "暂停", primary: isViewerMode, compact: true);
-        _actionBtn.Padding = new Thickness(10, 4, 10, 4);
-        if (isViewerMode)
+        _statusText = new WpfTextBlock
         {
-            _actionBtn.ToolTip = "通过 UAC 升级后台托盘服务";
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(6, 0, 0, 0),
+        };
+        _todayCountText = new WpfTextBlock
+        {
+            Text = "今日 0 键",
+            FontFamily = FluentThemeHost.CleanNumFont,
+            FontSize = 12,
+            Foreground = FluentThemeHost.TextSecondary,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 12, 0),
+        };
+
+        // 统计控件与原生 Win11 ComboBox 筛选器（默认近 7 天，历史跨度 > 7 天时自动显示“近 30 天”）
+        _has30DaysOption = KeyHeatmapService.GetHistorySpanDays(eventsDir) > 7;
+        _heatmapRangeCombo = CreateRangeCombo();
+        _ranksRangeCombo = CreateRangeCombo();
+        _histRangeCombo = CreateRangeCombo();
+
+        _heatmapModeCombo = new ComboBox { MinWidth = 104, SelectedIndex = 0, Margin = new Thickness(8, 0, 0, 0) };
+        _heatmapModeCombo.Items.Add(new ComboBoxItem { Content = "击键数", Tag = HeatmapDisplayMode.Frequency });
+        _heatmapModeCombo.Items.Add(new ComboBoxItem { Content = "错误率", Tag = HeatmapDisplayMode.MissRatio });
+        _heatmapModeCombo.Items.Add(new ComboBoxItem { Content = "速度", Tag = HeatmapDisplayMode.Latency });
+        _heatmapModeCombo.SelectionChanged += (_, _) =>
+        {
+            if (_heatmapModeCombo.SelectedItem is ComboBoxItem item && item.Tag is HeatmapDisplayMode mode && mode != _heatmapMode)
+            {
+                _heatmapMode = mode;
+                RefreshActiveViews(force: true);
+            }
+        };
+
+        _ranksSortBtn = new WpfButton
+        {
+            Width = 34,
+            Height = 32,
+            Padding = new Thickness(0),
+            Margin = new Thickness(8, 0, 0, 0),
+        };
+        UpdateRankSortButtonVisual();
+        _ranksSortBtn.Click += (_, _) =>
+        {
+            _rankSortAscending = !_rankSortAscending;
+            UpdateRankSortButtonVisual();
+            _leaderboard.UpdateData(_lastDisplayedHeatmap ?? _diskHeatmap, _rankCategory, _rankSortAscending);
+        };
+
+        _ranksCatCombo = new ComboBox { MinWidth = 104, SelectedIndex = 0, Margin = new Thickness(8, 0, 0, 0) };
+        _ranksCatCombo.Items.Add(new ComboBoxItem { Content = "击键数", Tag = LeaderboardCategory.Frequency });
+        _ranksCatCombo.Items.Add(new ComboBoxItem { Content = "错误率", Tag = LeaderboardCategory.Errors });
+        _ranksCatCombo.Items.Add(new ComboBoxItem { Content = "速度", Tag = LeaderboardCategory.Latency });
+        _ranksCatCombo.SelectionChanged += (_, _) =>
+        {
+            if (_ranksCatCombo.SelectedItem is ComboBoxItem item && item.Tag is LeaderboardCategory cat && cat != _rankCategory)
+            {
+                _rankCategory = cat;
+                _rankSortAscending = cat == LeaderboardCategory.Latency;
+                UpdateRankSortButtonVisual();
+                _leaderboard.UpdateData(_lastDisplayedHeatmap ?? _diskHeatmap, _rankCategory, _rankSortAscending);
+            }
+        };
+
+        _keyboardHeatmap = new KeyboardHeatmapControl();
+        _keyboardHeatmap.KeyHovered += vk =>
+        {
+            _inspectedHoverVk = vk;
+            UpdateHeatmapInspectorCards();
+        };
+        _keyboardHeatmap.KeyPinnedChanged += vk =>
+        {
+            _inspectedPinnedVk = vk;
+            UpdateHeatmapInspectorCards();
+        };
+
+        _inspectorTitleText = new WpfTextBlock
+        {
+            Text = "整体概览",
+            FontFamily = FluentThemeHost.CleanUiFont,
+            FontSize = 17,
+            FontWeight = FontWeights.Bold,
+            Foreground = FluentThemeHost.TextPrimary,
+            Margin = new Thickness(2, 20, 0, 10),
+        };
+
+        _statHitsValue = CreateStatValueBlock("0");
+        _statErrorRateValue = CreateStatValueBlock("0.0%");
+        _statSpeedValue = CreateStatValueBlock("—");
+        _leaderboard = new KeyLeaderboardControl();
+        _keyHistogram = new KeyFrequencyHistogramControl();
+
+        if (settingsBindings is not null)
+        {
+            _settingsController = new IntegratedSettingsController(settingsBindings);
         }
 
-        _actionBtn.Click += (_, _) =>
+        // 构造所有页面映射，交给 WPF-UI NavigationView 原生驱动切换与过渡动效
+        Dictionary<Type, object> pageMap = new()
         {
+            [typeof(HeatmapNavPage)] = new HeatmapNavPage { Content = BuildHeatmapPage() },
+            [typeof(RanksNavPage)] = new RanksNavPage { Content = BuildRanksPage() },
+            [typeof(HistogramNavPage)] = new HistogramNavPage { Content = BuildHistogramPage() },
+        };
+
+        if (_settingsController is not null)
+        {
+            pageMap[typeof(SettingsGeneralNavPage)] = new SettingsGeneralNavPage { Content = _settingsController.GeneralPage };
+            pageMap[typeof(SettingsDisplayNavPage)] = new SettingsDisplayNavPage { Content = _settingsController.DisplayPage };
+            pageMap[typeof(SettingsPrivacyNavPage)] = new SettingsPrivacyNavPage { Content = _settingsController.PrivacyPage };
+            pageMap[typeof(SettingsUpdatesNavPage)] = new SettingsUpdatesNavPage { Content = _settingsController.UpdatesPage };
+        }
+
+        _pauseFooterItem = new NavigationViewItem
+        {
+            Content = isViewerMode ? "升级后台" : "暂停录制",
+            ToolTip = isViewerMode ? "升级后台" : "暂停录制",
+            Icon = FluentThemeHost.CreateIcon(isViewerMode ? "\uE74A" : "\uE769"),
+            NavigationCacheMode = NavigationCacheMode.Disabled,
+        };
+        _pauseFooterItem.Click += (_, e) =>
+        {
+            e.Handled = true;
             if (_isViewerMode)
             {
                 RunInstallTaskScript();
@@ -110,49 +280,131 @@ internal sealed class MainWindow : Window
             }
         };
 
-        _dateText = new TextBlock
+        NavigationViewItem practiceFooterItem = new()
         {
-            Text = _diskDay.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-            FontFamily = DarkTheme.MonoFont,
-            FontSize = 11.5,
-            Foreground = DarkTheme.FaintBrush,
+            Content = "在线练习",
+            ToolTip = "在线练习",
+            Icon = FluentThemeHost.CreateIcon("\uE774"),
+            NavigationCacheMode = NavigationCacheMode.Disabled,
+        };
+        practiceFooterItem.Click += (_, e) =>
+        {
+            e.Handled = true;
+            OpenPracticeRequested?.Invoke();
+        };
+
+        _navView = new NavigationView
+        {
+            PaneDisplayMode = NavigationViewPaneDisplayMode.Left,
+            OpenPaneLength = 216,
+            IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed,
+            IsPaneToggleVisible = true,
+            Transition = Transition.FadeInWithSlide,
+            TransitionDuration = 200,
+            Padding = new Thickness(0),
+            FrameMargin = new Thickness(0),
+        };
+        _navView.SetPageProviderService(new DictionaryPageProvider(pageMap));
+
+        _navView.MenuItems.Add(CreateNavItem("键位热力图", "\uE765", TagHeatmap, typeof(HeatmapNavPage)));
+        _navView.MenuItems.Add(CreateNavItem("按键榜单", "\uE734", TagRanks, typeof(RanksNavPage)));
+        _navView.MenuItems.Add(CreateNavItem("频率直方图", "\uE9D2", TagHistogram, typeof(HistogramNavPage)));
+
+        if (_settingsController is not null)
+        {
+            _navView.MenuItems.Add(new NavigationViewItemSeparator());
+            _navView.MenuItems.Add(CreateNavItem("常规与启动", "\uE713", TagSettingsGeneral, typeof(SettingsGeneralNavPage)));
+            _navView.MenuItems.Add(CreateNavItem("状态显示", "\uE7F4", TagSettingsDisplay, typeof(SettingsDisplayNavPage)));
+            _navView.MenuItems.Add(CreateNavItem("录制与隐私", "\uE72E", TagSettingsPrivacy, typeof(SettingsPrivacyNavPage)));
+            _navView.MenuItems.Add(CreateNavItem("版本与更新", "\uE895", TagSettingsUpdates, typeof(SettingsUpdatesNavPage)));
+        }
+
+        _navView.FooterMenuItems.Add(practiceFooterItem);
+        _navView.FooterMenuItems.Add(_pauseFooterItem);
+
+        _navView.Navigated += (_, args) =>
+        {
+            _activePageTag = args.Page switch
+            {
+                HeatmapNavPage => TagHeatmap,
+                RanksNavPage => TagRanks,
+                HistogramNavPage => TagHistogram,
+                SettingsGeneralNavPage => TagSettingsGeneral,
+                SettingsDisplayNavPage => TagSettingsDisplay,
+                SettingsPrivacyNavPage => TagSettingsPrivacy,
+                SettingsUpdatesNavPage => TagSettingsUpdates,
+                _ => _activePageTag,
+            };
+            RefreshActiveViews(force: true);
+        };
+
+        // 融合标题栏（TitleBar）
+        TitleBar titleBar = new()
+        {
+            Title = Title,
+            Height = 44,
+            ShowMaximize = true,
+            ShowMinimize = true,
+            ShowClose = true,
+        };
+        if (AppIcons.LoadWindowIcon() is ImageSource titleIcon)
+        {
+            titleBar.Icon = new ImageIcon
+            {
+                Source = titleIcon,
+                Width = 18,
+                Height = 18,
+            };
+        }
+
+        StackPanel trailingStatus = new()
+        {
+            Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0),
         };
+        trailingStatus.Children.Add(_statusDot);
+        trailingStatus.Children.Add(_statusText);
+        trailingStatus.Children.Add(_todayCountText);
+        titleBar.TrailingContent = trailingStatus;
 
-        _countValueText = new TextBlock
-        {
-            Text = "0",
-            FontSize = 42,
-            FontWeight = FontWeights.Bold,
-            Foreground = DarkTheme.TextBrush,
-            Margin = new Thickness(0, 2, 0, 0),
-        };
+        Grid shell = new();
+        shell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        shell.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        _peakText = new TextBlock
-        {
-            Text = "今日暂无击键",
-            FontSize = 11.5,
-            Foreground = DarkTheme.DimBrush,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
+        Grid.SetRow(titleBar, 0);
+        Grid.SetRow(_navView, 1);
+        shell.Children.Add(titleBar);
+        shell.Children.Add(_navView);
+        Content = shell;
 
-        _barsPlotGrid = new Grid { MinHeight = 84 };
-        _barsPlotGrid.SizeChanged += (_, _) => RefreshDisplay(forceChart: true);
-
-        Content = BuildLayout();
         SetPaused(isPausedInitial);
 
-        _liveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+        Loaded += (_, _) =>
+        {
+            if (!_navInitialized)
+            {
+                _navInitialized = true;
+                NavigateToPage(_pendingNavTag);
+            }
+        };
+
+        _liveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
         _liveTimer.Tick += (_, _) => OnLiveTimerTick();
 
         _diskTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
-        _diskTimer.Tick += async (_, _) => await ReloadCountsAsync();
+        _diskTimer.Tick += async (_, _) =>
+        {
+            await ReloadCountsAsync();
+            await ReloadHeatmapAsync();
+        };
 
         IsVisibleChanged += (_, _) =>
         {
             if (IsVisible)
             {
                 _ = ReloadCountsAsync();
+                _ = ReloadHeatmapAsync();
                 _liveTimer.Start();
                 _diskTimer.Start();
             }
@@ -179,8 +431,39 @@ internal sealed class MainWindow : Window
     public event Action? OpenPracticeRequested;
     public event Action? OpenSettingsRequested;
 
-    public void BringToFront()
+    public void NavigateToPage(string pageTag)
     {
+        _pendingNavTag = pageTag;
+        if (!_navInitialized)
+        {
+            return;
+        }
+
+        Type targetType = pageTag switch
+        {
+            TagRanks => typeof(RanksNavPage),
+            TagHistogram => typeof(HistogramNavPage),
+            TagSettingsGeneral when _settingsController is not null => typeof(SettingsGeneralNavPage),
+            TagSettingsDisplay when _settingsController is not null => typeof(SettingsDisplayNavPage),
+            TagSettingsPrivacy when _settingsController is not null => typeof(SettingsPrivacyNavPage),
+            TagSettingsUpdates when _settingsController is not null => typeof(SettingsUpdatesNavPage),
+            _ => typeof(HeatmapNavPage),
+        };
+
+        _navView.Navigate(targetType);
+    }
+
+    public void SyncSettingsFromConfig(UserConfig config) => _settingsController?.SyncFromConfig(config);
+
+    public void BringToFront() => BringToFront(null);
+
+    public void BringToFront(string? pageTag)
+    {
+        if (!string.IsNullOrWhiteSpace(pageTag))
+        {
+            _pendingNavTag = pageTag;
+        }
+
         if (!IsVisible)
         {
             Show();
@@ -191,10 +474,13 @@ internal sealed class MainWindow : Window
             WindowState = WindowState.Normal;
         }
 
+        if (!string.IsNullOrWhiteSpace(pageTag) && _navInitialized)
+        {
+            NavigateToPage(pageTag);
+        }
+
         ForceForeground();
 
-        // Win11 托盘折叠面板在鼠标释放后约 50ms 异步收起，容易夺走前景焦点；
-        // 等消息队列空闲后再补一次激活，确保窗口稳定置顶。
         _ = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
         {
             if (IsVisible && !IsActive)
@@ -212,14 +498,20 @@ internal sealed class MainWindow : Window
             _statusDot.Fill = DarkTheme.BlueBrush;
             _statusText.Text = "只读";
             _statusText.Foreground = DarkTheme.BlueBrush;
-            _actionBtn.Content = "升级后台";
+            _pauseFooterItem.Content = "升级后台";
+            _pauseFooterItem.ToolTip = "升级后台";
+            _pauseFooterItem.Icon = FluentThemeHost.CreateIcon("\uE74A");
         }
         else
         {
-            _statusDot.Fill = paused ? DarkTheme.FaintBrush : DarkTheme.GreenBrush;
+            Brush accent = FluentThemeHost.ResolveBrush("AccentFillColorDefaultBrush", DarkTheme.FluentAccentBrush);
+            _statusDot.Fill = paused ? DarkTheme.FaintBrush : accent;
             _statusText.Text = paused ? "已暂停" : "录制中";
-            _statusText.Foreground = paused ? DarkTheme.DimBrush : DarkTheme.GreenBrush;
-            _actionBtn.Content = paused ? "继续" : "暂停";
+            _statusText.Foreground = paused ? DarkTheme.DimBrush : accent;
+            string pauseText = paused ? "继续录制" : "暂停录制";
+            _pauseFooterItem.Content = pauseText;
+            _pauseFooterItem.ToolTip = pauseText;
+            _pauseFooterItem.Icon = FluentThemeHost.CreateIcon(paused ? "\uE768" : "\uE769");
         }
     }
 
@@ -238,7 +530,6 @@ internal sealed class MainWindow : Window
         }
         catch (Exception)
         {
-            // 后台读取异常时保留已有计数
         }
         finally
         {
@@ -246,177 +537,289 @@ internal sealed class MainWindow : Window
         }
     }
 
+    public async Task ReloadHeatmapAsync()
+    {
+        _heatmapLoadCts?.Cancel();
+        _heatmapLoadCts?.Dispose();
+        CancellationTokenSource cts = new();
+        _heatmapLoadCts = cts;
+
+        StatsRange requestedRange = _selectedRange;
+        try
+        {
+            bool nowHas30 = KeyHeatmapService.GetHistorySpanDays(_eventsDir) > 7;
+            if (nowHas30 != _has30DaysOption)
+            {
+                _has30DaysOption = nowHas30;
+                RebuildRangeComboItems(_heatmapRangeCombo);
+                RebuildRangeComboItems(_ranksRangeCombo);
+                RebuildRangeComboItems(_histRangeCombo);
+            }
+
+            KeyHeatmapSnapshot snap = await KeyHeatmapService.LoadAsync(_eventsDir, requestedRange, cts.Token);
+            if (!cts.IsCancellationRequested && requestedRange == _selectedRange)
+            {
+                _diskHeatmap = snap;
+                RefreshActiveViews(force: true);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception)
+        {
+        }
+    }
+
     internal void ApplyCountsSnapshot(TodayCountsSnapshot snap)
     {
         _diskDay = snap.Day;
         _diskBaseTotal = snap.TotalKeystrokes;
-        Array.Copy(snap.HourlyKeystrokes, _diskHourly, 24);
         _telemetry.SeedFromTodayCount(snap.TotalKeystrokes, snap.MaxEventTs);
-        RefreshDisplay(forceChart: true);
+        RefreshTodayCount(force: true);
     }
 
-    private Border BuildLayout()
+    private UIElement BuildHeatmapPage()
     {
-        Grid root = new();
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-
-        // Row 0: 顶部精简状态栏
-        DockPanel header = new() { LastChildFill = false };
-        StackPanel leftBrand = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        if (AppIcons.LoadWindowIcon() is ImageSource brandIcon)
+        WpfButton exportBtn = new()
         {
-            Image logoImg = new()
-            {
-                Source = brandIcon,
-                Width = 20,
-                Height = 20,
-                Margin = new Thickness(0, 0, 8, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            RenderOptions.SetBitmapScalingMode(logoImg, BitmapScalingMode.HighQuality);
-            leftBrand.Children.Add(logoImg);
-        }
+            Content = "导出 PNG",
+            Icon = FluentThemeHost.CreateIcon("\uE74E", 14),
+            Margin = new Thickness(8, 0, 0, 0),
+        };
+        exportBtn.Click += (_, _) => ExportHeatmapPng();
 
-        leftBrand.Children.Add(new TextBlock
+        DockPanel header = BuildPageHeader("键位热力图", _heatmapRangeCombo, _heatmapModeCombo, exportBtn);
+
+        Grid metricsGrid = new();
+        metricsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        metricsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+        metricsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        metricsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+        metricsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        CardControl tileHits = BuildMetricCard("\uE765", "击键数", _statHitsValue);
+        CardControl tileError = BuildMetricCard("\uE783", "错误率", _statErrorRateValue);
+        CardControl tileSpeed = BuildMetricCard("\uE916", "速度", _statSpeedValue);
+
+        Grid.SetColumn(tileHits, 0);
+        Grid.SetColumn(tileError, 2);
+        Grid.SetColumn(tileSpeed, 4);
+        metricsGrid.Children.Add(tileHits);
+        metricsGrid.Children.Add(tileError);
+        metricsGrid.Children.Add(tileSpeed);
+
+        StackPanel stack = new()
         {
-            Text = "KeyTrace",
-            FontSize = 15,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = DarkTheme.TextBrush,
-            VerticalAlignment = VerticalAlignment.Center,
-        });
+            MaxWidth = 960,
+            Margin = new Thickness(36, 22, 36, 28),
+        };
+        stack.Children.Add(header);
+        // 键盘直接铺展在页面上，严禁再套外层卡片边框
+        stack.Children.Add(_keyboardHeatmap);
+        stack.Children.Add(_inspectorTitleText);
+        stack.Children.Add(metricsGrid);
 
-        StackPanel statusPill = new()
+        return new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = stack,
+        };
+    }
+
+    private UIElement BuildRanksPage()
+    {
+        DockPanel header = BuildPageHeader("按键榜单", _ranksRangeCombo, _ranksCatCombo, _ranksSortBtn);
+
+        StackPanel stack = new()
+        {
+            MaxWidth = 960,
+            Margin = new Thickness(36, 22, 36, 28),
+        };
+        stack.Children.Add(header);
+        stack.Children.Add(_leaderboard);
+
+        return new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = stack,
+        };
+    }
+
+    private UIElement BuildHistogramPage()
+    {
+        Grid grid = new()
+        {
+            MaxWidth = 960,
+            Margin = new Thickness(36, 22, 36, 28),
+        };
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        DockPanel header = BuildPageHeader("频率直方图", _histRangeCombo);
+        Grid.SetRow(header, 0);
+        Grid.SetRow(_keyHistogram, 1);
+        grid.Children.Add(header);
+        grid.Children.Add(_keyHistogram);
+        return grid;
+    }
+
+    private static DockPanel BuildPageHeader(string title, params UIElement[] rightControls)
+    {
+        DockPanel header = new() { LastChildFill = false, Margin = new Thickness(0, 0, 0, 20) };
+        header.Children.Add(FluentThemeHost.CreatePageTitle(title));
+
+        StackPanel right = new()
         {
             Orientation = Orientation.Horizontal,
-            Margin = new Thickness(10, 1, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
         };
-        statusPill.Children.Add(_statusDot);
-        statusPill.Children.Add(_statusText);
-        leftBrand.Children.Add(statusPill);
-        header.Children.Add(leftBrand);
-
-        StackPanel rightActions = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        rightActions.Children.Add(_practiceBtn);
-        rightActions.Children.Add(_settingsBtn);
-        rightActions.Children.Add(_actionBtn);
-        DockPanel.SetDock(rightActions, Dock.Right);
-        header.Children.Add(rightActions);
-        Grid.SetRow(header, 0);
-        root.Children.Add(header);
-
-        // Row 1: 今日总计数卡片
-        StackPanel countCardContent = new();
-        Grid countTopRow = BuildSplitRow(
-            new TextBlock
-            {
-                Text = "今日击键",
-                FontSize = 12.5,
-                Foreground = DarkTheme.DimBrush,
-                VerticalAlignment = VerticalAlignment.Center,
-            },
-            _dateText);
-        countCardContent.Children.Add(countTopRow);
-
-        StackPanel numberRow = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
-        numberRow.Children.Add(_countValueText);
-        numberRow.Children.Add(new TextBlock
+        foreach (UIElement ctrl in rightControls)
         {
-            Text = "次",
-            FontSize = 14,
-            Foreground = DarkTheme.DimBrush,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(7, 0, 0, 7),
-        });
-        countCardContent.Children.Add(numberRow);
-
-        Border countCard = DarkTheme.CreateCard(countCardContent, new Thickness(18, 12, 18, 14));
-        countCard.Margin = new Thickness(0, 12, 0, 12);
-        Grid.SetRow(countCard, 1);
-        root.Children.Add(countCard);
-
-        // Row 2: 24 小时分时段柱状图卡片
-        Grid chartCardContent = new();
-        chartCardContent.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        chartCardContent.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        chartCardContent.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-        Grid chartHeader = BuildSplitRow(
-            new TextBlock
-            {
-                Text = "分时段击键 (00 - 23 时)",
-                FontSize = 12.5,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = DarkTheme.TextBrush,
-                VerticalAlignment = VerticalAlignment.Center,
-            },
-            _peakText);
-        chartHeader.Margin = new Thickness(0, 0, 0, 8);
-        Grid.SetRow(chartHeader, 0);
-        chartCardContent.Children.Add(chartHeader);
-
-        Grid axisGrid = new() { Margin = new Thickness(0, 5, 0, 0) };
-        for (int h = 0; h < 24; h++)
-        {
-            _barsPlotGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            axisGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            Border bar = new()
-            {
-                Height = 2,
-                VerticalAlignment = VerticalAlignment.Bottom,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                Margin = new Thickness(2, 0, 2, 0),
-                CornerRadius = new CornerRadius(2, 2, 0, 0),
-                Background = DarkTheme.ElevatedBrush,
-            };
-
-            Grid slot = new()
-            {
-                Background = Brushes.Transparent,
-                ToolTip = $"{h:00}:00 - {h:00}:59\n0 次",
-            };
-            slot.Children.Add(bar);
-            Grid.SetColumn(slot, h);
-            _barsPlotGrid.Children.Add(slot);
-
-            _barSlots[h] = slot;
-            _bars[h] = bar;
-
-            if (h % 3 == 0)
-            {
-                TextBlock tick = new()
-                {
-                    Text = h.ToString("00", CultureInfo.InvariantCulture),
-                    FontFamily = DarkTheme.MonoFont,
-                    FontSize = 10.5,
-                    Foreground = DarkTheme.FaintBrush,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                };
-                Grid.SetColumn(tick, h);
-                axisGrid.Children.Add(tick);
-            }
+            right.Children.Add(ctrl);
         }
 
-        Grid.SetRow(_barsPlotGrid, 1);
-        chartCardContent.Children.Add(_barsPlotGrid);
-        Grid.SetRow(axisGrid, 2);
-        chartCardContent.Children.Add(axisGrid);
+        DockPanel.SetDock(right, Dock.Right);
+        header.Children.Add(right);
+        return header;
+    }
 
-        Border chartCard = DarkTheme.CreateCard(chartCardContent, new Thickness(16, 12, 16, 12));
-        Grid.SetRow(chartCard, 2);
-        root.Children.Add(chartCard);
-
-        return new Border
+    private static CardControl BuildMetricCard(string glyph, string label, WpfTextBlock valueBlock)
+    {
+        StackPanel body = new() { VerticalAlignment = VerticalAlignment.Center };
+        body.Children.Add(new WpfTextBlock
         {
-            Background = DarkTheme.BgBrush,
-            Padding = new Thickness(20, 16, 20, 18),
-            Child = root,
+            Text = label,
+            FontFamily = FluentThemeHost.CleanUiFont,
+            FontSize = 12,
+            FontWeight = FontWeights.Normal,
+            Foreground = FluentThemeHost.TextSecondary,
+        });
+        body.Children.Add(valueBlock);
+
+        return new CardControl
+        {
+            Icon = FluentThemeHost.CreateIcon(glyph, 18),
+            Header = body,
+            Background = FluentThemeHost.CardCharcoal,
+            BorderBrush = FluentThemeHost.CardStrokeSubtle,
+            Padding = new Thickness(16, 13, 16, 13),
         };
     }
+
+    private static NavigationViewItem CreateNavItem(string title, string glyph, string tag, Type pageType) => new()
+    {
+        Content = title,
+        ToolTip = title,
+        FontFamily = FluentThemeHost.CleanUiFont,
+        FontWeight = FontWeights.Normal,
+        Icon = FluentThemeHost.CreateIcon(glyph, 16),
+        TargetPageTag = tag,
+        TargetPageType = pageType,
+        NavigationCacheMode = NavigationCacheMode.Enabled,
+    };
+
+    private ComboBox CreateRangeCombo()
+    {
+        ComboBox combo = new() { MinWidth = 104 };
+        RebuildRangeComboItems(combo);
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (_syncingCombos)
+            {
+                return;
+            }
+
+            if (combo.SelectedItem is ComboBoxItem item && item.Tag is StatsRange range && range != _selectedRange)
+            {
+                SelectRange(range);
+            }
+        };
+        return combo;
+    }
+
+    private void RebuildRangeComboItems(ComboBox combo)
+    {
+        _syncingCombos = true;
+        try
+        {
+            combo.Items.Clear();
+            combo.Items.Add(new ComboBoxItem { Content = "今日", Tag = StatsRange.Today });
+            combo.Items.Add(new ComboBoxItem { Content = "近 7 天", Tag = StatsRange.Days7 });
+            if (_has30DaysOption)
+            {
+                combo.Items.Add(new ComboBoxItem { Content = "近 30 天", Tag = StatsRange.Days30 });
+            }
+
+            combo.Items.Add(new ComboBoxItem { Content = "全部", Tag = StatsRange.All });
+
+            int targetIdx = 1;
+            for (int i = 0; i < combo.Items.Count; i++)
+            {
+                if (combo.Items[i] is ComboBoxItem ci && ci.Tag is StatsRange r && r == _selectedRange)
+                {
+                    targetIdx = i;
+                    break;
+                }
+            }
+
+            combo.SelectedIndex = targetIdx;
+        }
+        finally
+        {
+            _syncingCombos = false;
+        }
+    }
+
+    private void SelectRange(StatsRange range)
+    {
+        _selectedRange = range;
+        _syncingCombos = true;
+        try
+        {
+            SelectComboRange(_heatmapRangeCombo, range);
+            SelectComboRange(_ranksRangeCombo, range);
+            SelectComboRange(_histRangeCombo, range);
+        }
+        finally
+        {
+            _syncingCombos = false;
+        }
+
+        _ = ReloadHeatmapAsync();
+    }
+
+    private static void SelectComboRange(ComboBox combo, StatsRange range)
+    {
+        for (int i = 0; i < combo.Items.Count; i++)
+        {
+            if (combo.Items[i] is ComboBoxItem ci && ci.Tag is StatsRange r && r == range)
+            {
+                combo.SelectedIndex = i;
+                return;
+            }
+        }
+    }
+
+    private void UpdateRankSortButtonVisual()
+    {
+        _ranksSortBtn.Icon = FluentThemeHost.CreateIcon(_rankSortAscending ? "\uE74A" : "\uE74B", 13);
+        _ranksSortBtn.ToolTip = _rankSortAscending
+            ? "当前：从低到高（点击切换为从高到低）"
+            : "当前：从高到低（点击切换为从低到高）";
+    }
+
+    private static WpfTextBlock CreateStatValueBlock(string initial) => new()
+    {
+        Text = initial,
+        FontFamily = FluentThemeHost.CleanNumFont,
+        FontSize = 18,
+        FontWeight = FontWeights.SemiBold,
+        Foreground = FluentThemeHost.TextPrimary,
+        Margin = new Thickness(0, 3, 0, 0),
+    };
 
     private void OnLiveTimerTick()
     {
@@ -430,78 +833,190 @@ internal sealed class MainWindow : Window
         {
             _diskDay = today;
             _diskBaseTotal = 0;
-            Array.Clear(_diskHourly, 0, 24);
             _ = ReloadCountsAsync();
-            RefreshDisplay(forceChart: true);
+            _ = ReloadHeatmapAsync();
+            RefreshTodayCount(force: true);
             return;
         }
 
-        RefreshDisplay(forceChart: false);
+        RefreshTodayCount(force: false);
+        RefreshActiveViews(force: false);
     }
 
-    private void RefreshDisplay(bool forceChart)
+    private void RefreshTodayCount(bool force)
     {
         LiveTelemetrySnapshot live = _telemetry.Snapshot();
         long total = Math.Max(_diskBaseTotal, live.TodayKeystrokes);
-        if (forceChart || total != _lastRenderedTotal)
+        if (force || total != _lastRenderedTotal)
         {
-            _countValueText.Text = total.ToString("N0", CultureInfo.InvariantCulture);
+            _todayCountText.Text = string.Create(CultureInfo.InvariantCulture, $"今日 {total:N0} 键");
             _lastRenderedTotal = total;
         }
+    }
 
-        string todayText = _diskDay.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        if (_dateText.Text != todayText)
-        {
-            _dateText.Text = todayText;
-        }
-
-        int currentHour = DateTime.Now.Hour;
-        int[] merged = new int[24];
-        bool chartChanged = forceChart || currentHour != _lastRenderedHour;
-        for (int h = 0; h < 24; h++)
-        {
-            int delta = h < live.LiveHourlyDelta.Count ? live.LiveHourlyDelta[h] : 0;
-            merged[h] = _diskHourly[h] + delta;
-            if (merged[h] != _lastRenderedHourly[h])
-            {
-                chartChanged = true;
-            }
-        }
-
-        if (!chartChanged)
+    private void RefreshActiveViews(bool force)
+    {
+        bool isAnalyticsPage = _activePageTag is TagHeatmap or TagRanks or TagHistogram;
+        if (!isAnalyticsPage)
         {
             return;
         }
 
-        Array.Copy(merged, _lastRenderedHourly, 24);
-        _lastRenderedHour = currentHour;
-
-        int maxVal = 0;
-        int peakHour = 0;
-        for (int h = 0; h < 24; h++)
+        KeyHeatmapSnapshot baseSnap = _diskHeatmap ?? new KeyHeatmapSnapshot
         {
-            if (merged[h] > maxVal)
+            Range = _selectedRange,
+            Today = DateOnly.FromDateTime(DateTime.Now),
+        };
+
+        KeyHeatmapSnapshot effective = baseSnap;
+        int? activeVk = null;
+
+        if (_selectedRange == StatsRange.Today)
+        {
+            (Dictionary<int, int> hitsDelta, Dictionary<int, int> missesDelta, int? liveActiveVk) =
+                _telemetry.SnapshotKeyDeltas(baseSnap.MaxTodayEventTs);
+            activeVk = liveActiveVk;
+
+            int hash = ComputeDeltaHash(hitsDelta, missesDelta);
+            if (!force && hash == _lastLiveDeltaHash)
             {
-                maxVal = merged[h];
-                peakHour = h;
+                if (_activePageTag == TagHeatmap && activeVk != _lastActiveVk)
+                {
+                    _lastActiveVk = activeVk;
+                    _keyboardHeatmap.UpdateActiveKeyOnly(activeVk);
+                }
+
+                return;
             }
+
+            _lastLiveDeltaHash = hash;
+            _lastActiveVk = activeVk;
+            effective = KeyHeatmapService.MergeLiveDelta(baseSnap, hitsDelta, missesDelta);
+        }
+        else if (!force)
+        {
+            return;
         }
 
-        _peakText.Text = maxVal > 0
-            ? string.Create(CultureInfo.InvariantCulture, $"峰值 {peakHour:00} 时 · {maxVal:N0} 次")
-            : "今日暂无击键";
+        _lastDisplayedHeatmap = effective;
 
-        double plotHeight = _barsPlotGrid.ActualHeight > 24 ? _barsPlotGrid.ActualHeight - 4 : 84;
-        for (int h = 0; h < 24; h++)
+        switch (_activePageTag)
         {
-            int v = merged[h];
-            _bars[h].Height = v == 0 || maxVal == 0
-                ? 2
-                : Math.Max(4.0, (double)v / maxVal * plotHeight);
-            _bars[h].Background = v == 0
-                ? DarkTheme.ElevatedBrush
-                : (h == currentHour ? ActiveHourBrush : DarkTheme.GreenBrush);
-            _barSlots[h].ToolTip = string.Create(CultureInfo.InvariantCulture, $"{h:00}:00 - {h:00}:59\n{v:N0} 次");
+            case TagHeatmap:
+                _keyboardHeatmap.UpdateData(effective, _heatmapMode, activeVk);
+                UpdateHeatmapInspectorCards();
+                break;
+
+            case TagRanks:
+                _leaderboard.UpdateData(effective, _rankCategory, _rankSortAscending);
+                break;
+
+            case TagHistogram:
+                _keyHistogram.UpdateData(effective);
+                break;
+        }
+    }
+
+    private void UpdateHeatmapInspectorCards()
+    {
+        KeyHeatmapSnapshot? snap = _lastDisplayedHeatmap ?? _diskHeatmap;
+        int? targetVk = _inspectedHoverVk ?? _inspectedPinnedVk;
+
+        if (snap is null || targetVk is null)
+        {
+            _inspectorTitleText.Text = "整体概览";
+            _inspectorTitleText.Foreground = FluentThemeHost.TextPrimary;
+
+            _statHitsValue.Text = (snap?.TotalHits ?? 0).ToString("N0", CultureInfo.InvariantCulture);
+            _statErrorRateValue.Text = snap is not null && snap.TotalHits > 0
+                ? string.Create(CultureInfo.InvariantCulture, $"{snap.OverallMissRatio * 100:0.0}%")
+                : "0.0%";
+            _statSpeedValue.Text = snap is not null && snap.GlobalMedianIkiMs > 0
+                ? string.Create(CultureInfo.InvariantCulture, $"{12000.0 / snap.GlobalMedianIkiMs:0} WPM")
+                : "—";
+            return;
+        }
+
+        int vk = targetVk.Value;
+        KeyboardKeyDef? def = KeyHeatmapService.AnsiLayout.FirstOrDefault(k => k.Vk == vk);
+        _inspectorTitleText.Text = FormatInspectorKeyTitle(vk, def);
+        _inspectorTitleText.Foreground = FluentThemeHost.ResolveBrush("AccentFillColorDefaultBrush", FluentThemeHost.TextPrimary);
+
+        snap.ByVk.TryGetValue(vk, out KeyUsageMetric? m);
+        bool isModifier = KeyTrace.Analysis.KeyCatalog.IsModifier(vk);
+
+        if (m is null || m.Hits == 0)
+        {
+            _statHitsValue.Text = "0";
+            _statErrorRateValue.Text = "—";
+            _statSpeedValue.Text = "—";
+            return;
+        }
+
+        _statHitsValue.Text = m.Hits.ToString("N0", CultureInfo.InvariantCulture);
+        _statErrorRateValue.Text = isModifier
+            ? "—"
+            : string.Create(CultureInfo.InvariantCulture, $"{m.MissRatio * 100:0.00}%");
+        _statSpeedValue.Text = isModifier || m.EstimatedWpm <= 0
+            ? "—"
+            : string.Create(CultureInfo.InvariantCulture, $"{m.EstimatedWpm:0} WPM");
+    }
+
+    private static string FormatInspectorKeyTitle(int vk, KeyboardKeyDef? def)
+    {
+        if (vk == 32) return "Space";
+        if (def is not null && !string.IsNullOrEmpty(def.SecondaryLabel))
+        {
+            return $"{def.PrimaryLabel}  /  {def.SecondaryLabel}";
+        }
+
+        return vk switch
+        {
+            160 => "Left Shift",
+            161 => "Right Shift",
+            162 => "Left Ctrl",
+            163 => "Right Ctrl",
+            164 => "Left Alt",
+            165 => "Right Alt",
+            91 => "Left Win",
+            92 => "Right Win",
+            _ => def?.PrimaryLabel ?? KeyTrace.Analysis.KeyCatalog.Name(vk),
+        };
+    }
+
+    private void ExportHeatmapPng()
+    {
+        KeyHeatmapSnapshot? snap = _lastDisplayedHeatmap ?? _diskHeatmap;
+        if (snap is null)
+        {
+            return;
+        }
+
+        SaveFileDialog dlg = new()
+        {
+            Title = "导出 KeyTrace 热力图",
+            Filter = "PNG 图片 (*.png)|*.png",
+            DefaultExt = ".png",
+            FileName = string.Create(CultureInfo.InvariantCulture, $"KeyTrace-Heatmap-{snap.Today:yyyyMMdd}.png"),
+        };
+
+        if (dlg.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        try
+        {
+            KeyboardHeatmapControl.ExportCardPng(
+                dlg.FileName,
+                snap,
+                _heatmapMode,
+                FormatRangeLabel(_selectedRange),
+                FormatModeLabel(_heatmapMode));
+        }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show(this, $"导出图片失败：{ex.Message}", "KeyTrace", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
         }
     }
 
@@ -547,7 +1062,7 @@ internal sealed class MainWindow : Window
                 UseShellExecute = true,
             });
             _statusText.Text = "已调起升级";
-            _statusText.Foreground = DarkTheme.GreenBrush;
+            _statusText.Foreground = DarkTheme.FluentAccentBrush;
         }
         catch (Exception)
         {
@@ -556,23 +1071,35 @@ internal sealed class MainWindow : Window
         }
     }
 
-    private static Grid BuildSplitRow(UIElement left, UIElement right)
+    private static string FormatRangeLabel(StatsRange range) => range switch
     {
-        Grid row = new();
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        StatsRange.Today => "今日",
+        StatsRange.Days7 => "近 7 天",
+        StatsRange.Days30 => "近 30 天",
+        _ => "全部",
+    };
 
-        Grid.SetColumn(left, 0);
-        Grid.SetColumn(right, 1);
-        row.Children.Add(left);
-        row.Children.Add(right);
-        return row;
-    }
-
-    private static SolidColorBrush CreateFrozenBrush(byte r, byte g, byte b)
+    private static string FormatModeLabel(HeatmapDisplayMode mode) => mode switch
     {
-        SolidColorBrush brush = new(Color.FromRgb(r, g, b));
-        brush.Freeze();
-        return brush;
+        HeatmapDisplayMode.Frequency => "击键数",
+        HeatmapDisplayMode.MissRatio => "错误率",
+        HeatmapDisplayMode.Latency => "速度",
+        _ => "击键数",
+    };
+
+    private static int ComputeDeltaHash(Dictionary<int, int> hits, Dictionary<int, int> misses)
+    {
+        int h = hits.Count * 397 ^ misses.Count;
+        foreach ((int k, int v) in hits)
+        {
+            h ^= (k * 31) ^ (v * 17);
+        }
+
+        foreach ((int k, int v) in misses)
+        {
+            h ^= (k * 131) ^ (v * 29);
+        }
+
+        return h;
     }
 }

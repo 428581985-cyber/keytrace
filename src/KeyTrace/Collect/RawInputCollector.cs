@@ -569,18 +569,19 @@ internal sealed class RawInputCollector : IDisposable
             return;
         }
 
+        int exactVk = ResolveExactVk(kb.VKey, kb.MakeCode, kb.Flags);
         int mods = ReadModifiers();
         bool isRepeat;
         lock (_sessionGate)
         {
             if (isUp)
             {
-                _pressedVks.Remove(kb.VKey);
+                _pressedVks.Remove(exactVk);
                 isRepeat = false;
             }
             else
             {
-                isRepeat = !_pressedVks.Add(kb.VKey);
+                isRepeat = !_pressedVks.Add(exactVk);
             }
         }
 
@@ -597,23 +598,27 @@ internal sealed class RawInputCollector : IDisposable
 
         // 第一层：彻底过滤所有 Ctrl/Alt/Win 组合快捷键、纯修饰键及功能键/媒体键
         // 第二层：仅在非全屏独占的文本输入场景（Edit / 可编辑文档 / 编辑器与终端）做完整录制分析
-        // 被过滤的非修饰真实按下按键仍记为轻量 "kc" 计数事件，只累加今日击键与分时段统计，不做打字分析
+        // 被过滤的非修饰真实按下按键记为轻量 "kc"（带 vk/sc，供今日计数与频次热力图），
+        // 纯修饰键记为轻量 "km"（仅用于频次热力图，绝不进入打字归因、失误率、WPM 或今日总击键）。
         bool filteredByShortcut = !ShouldRecordKeyEvent(kb.VKey, mods);
         bool filteredByFullscreen = !filteredByShortcut && IsFullscreenForegroundCached(mono);
         bool filteredByScene = !filteredByShortcut && !filteredByFullscreen && _onlyRecordTextInputs && !_sampler.IsEditableTextFocusedFor((int)pid, exe);
         if (filteredByShortcut || filteredByFullscreen || filteredByScene)
         {
-            if (!isUp && !isRepeat && !KeyCatalog.IsModifier(kb.VKey))
+            if (!isUp && !isRepeat)
             {
-                KeyEvent countOnly = new()
+                bool isMod = KeyCatalog.IsModifier(exactVk);
+                KeyEvent freqOnly = new()
                 {
                     Ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                     Mono = mono,
-                    Ev = "kc",
+                    Ev = isMod ? "km" : "kc",
+                    Vk = exactVk,
+                    Sc = kb.MakeCode,
                 };
-                _writer.Write(countOnly.ToJsonLine(), today);
+                _writer.Write(freqOnly.ToJsonLine(), today);
                 EventCount++;
-                EventRecorded?.Invoke(countOnly);
+                EventRecorded?.Invoke(freqOnly);
             }
 
             return;
@@ -642,6 +647,19 @@ internal sealed class RawInputCollector : IDisposable
         _writer.Write(ev.ToJsonLine(), today);
         EventCount++;
         EventRecorded?.Invoke(ev);
+    }
+
+    /// <summary>结合扫描码与 E0 扩展标志，区分左/右 Shift、Ctrl、Alt。</summary>
+    internal static int ResolveExactVk(ushort vKey, ushort makeCode, ushort flags)
+    {
+        bool isE0 = (flags & NativeMethods.RI_KEY_E0) != 0;
+        return vKey switch
+        {
+            16 => makeCode == 0x36 ? 161 : 160,
+            17 => isE0 ? 163 : 162,
+            18 => isE0 ? 165 : 164,
+            _ => vKey,
+        };
     }
 
     /// <summary>第一层过滤：丢弃 Ctrl/Alt/Win 组合快捷键、纯修饰键、F1–F24 与多媒体键，保留正常打字与 Shift 符号。</summary>

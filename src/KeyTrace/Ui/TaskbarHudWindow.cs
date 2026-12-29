@@ -6,6 +6,8 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using System.Windows.Threading;
+using Microsoft.Win32;
 using KeyTrace.Interop;
 
 namespace KeyTrace.Ui;
@@ -36,6 +38,8 @@ internal sealed class TaskbarHudWindow : Window
     private bool _isHover;
     private long _lastPositionTick;
     private bool _reassertingTopmost;
+    private readonly uint _taskbarCreatedMsg;
+    private readonly DispatcherTimer _watchdogTimer;
 
     public TaskbarHudWindow(double savedOffsetX, bool canTogglePause)
     {
@@ -146,6 +150,60 @@ internal sealed class TaskbarHudWindow : Window
         MouseMove += OnMouseMove;
         MouseLeftButtonUp += OnMouseUp;
         SizeChanged += (_, _) => SyncTaskbarPosition(force: true);
+
+        _taskbarCreatedMsg = NativeMethods.RegisterWindowMessage("TaskbarCreated");
+        _watchdogTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _watchdogTimer.Tick += (_, _) => SyncTaskbarPosition(force: false);
+        _watchdogTimer.Start();
+
+        SystemEvents.DisplaySettingsChanged += OnSystemEnvironmentChanged;
+        SystemEvents.SessionSwitch += OnSessionSwitch;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
+
+        Closed += (_, _) =>
+        {
+            _watchdogTimer.Stop();
+            SystemEvents.DisplaySettingsChanged -= OnSystemEnvironmentChanged;
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        };
+    }
+
+    private void OnSystemEnvironmentChanged(object? sender, EventArgs e) =>
+        _ = Dispatcher.BeginInvoke(() => RecoverTaskbarHud());
+
+    private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason is SessionSwitchReason.SessionUnlock or SessionSwitchReason.ConsoleConnect or SessionSwitchReason.RemoteConnect)
+        {
+            _ = Dispatcher.BeginInvoke(() => RecoverTaskbarHud());
+        }
+    }
+
+    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Resume)
+        {
+            _ = Dispatcher.BeginInvoke(() => RecoverTaskbarHud());
+        }
+    }
+
+    private void RecoverTaskbarHud()
+    {
+        if (!IsVisible)
+        {
+            return;
+        }
+
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+
+        Opacity = 1;
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        EnsureTopmost(hwnd, forceReassert: true);
+        SyncTaskbarPosition(force: true);
     }
 
     public event Action? OpenPracticeRequested;
@@ -250,21 +308,28 @@ internal sealed class TaskbarHudWindow : Window
 
     private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        // 资源管理器重启重建任务栏时，立刻重新定位并提层
+        if (_taskbarCreatedMsg != 0 && (uint)msg == _taskbarCreatedMsg)
+        {
+            _ = Dispatcher.BeginInvoke(() => RecoverTaskbarHud());
+            return IntPtr.Zero;
+        }
+
         // 当点击任务栏或托盘导致 Shell_TrayWnd 被提到 Z-order 最前时，
-        // 立刻把自己拉回任务栏上方，避免出现“点击任务栏后状态条消失”的闪烁。
+        // 立刻把自己拉回任务栏上方，避免出现“点击任务栏后状态条消失”。
         if (msg == NativeMethods.WM_WINDOWPOSCHANGED && !_reassertingTopmost && IsVisible && Opacity > 0)
         {
             IntPtr trayHwnd = NativeMethods.FindWindow("Shell_TrayWnd", null);
-            if (trayHwnd != IntPtr.Zero && !IsAboveWindow(hwnd, trayHwnd))
+            if (trayHwnd != IntPtr.Zero && IsCoveredBy(hwnd, trayHwnd))
             {
-                EnsureTopmost(hwnd);
+                EnsureTopmost(hwnd, forceReassert: true);
             }
         }
 
         return IntPtr.Zero;
     }
 
-    private void EnsureTopmost(IntPtr selfHwnd)
+    private void EnsureTopmost(IntPtr selfHwnd, bool forceReassert = false)
     {
         if (selfHwnd == IntPtr.Zero || _reassertingTopmost)
         {
@@ -274,14 +339,15 @@ internal sealed class TaskbarHudWindow : Window
         _reassertingTopmost = true;
         try
         {
-            NativeMethods.SetWindowPos(
-                selfHwnd,
-                NativeMethods.HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_SHOWWINDOW);
+            const uint flags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_SHOWWINDOW;
+            if (forceReassert)
+            {
+                // Win11 下已置顶窗口直接调一次 HWND_TOPMOST 可能被 DWM 忽略；
+                // 先短暂降层再提层可强制把它重新排到 Shell_TrayWnd 之上。
+                NativeMethods.SetWindowPos(selfHwnd, NativeMethods.HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+            }
+
+            NativeMethods.SetWindowPos(selfHwnd, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0, flags);
         }
         finally
         {
@@ -387,34 +453,21 @@ internal sealed class TaskbarHudWindow : Window
             }
         }
 
-        if (selfHwnd != IntPtr.Zero && (force || !IsAboveWindow(selfHwnd, trayHwnd)))
+        if (selfHwnd != IntPtr.Zero)
         {
-            EnsureTopmost(selfHwnd);
+            bool covered = IsCoveredBy(selfHwnd, trayHwnd);
+            if (force || covered)
+            {
+                EnsureTopmost(selfHwnd, forceReassert: covered);
+            }
         }
     }
 
     /// <summary>
-    /// 检查 selfHwnd 在 Z-order 上是否位于 targetHwnd 之上（沿着 GW_HWNDPREV 向上找最多 24 层）。
+    /// 检查 targetHwnd 是否在 Z-order 上盖住了 selfHwnd（从 selfHwnd 向上沿 GW_HWNDPREV 扫描，不受上方无关顶层窗口数量干扰）。
     /// </summary>
-    private static bool IsAboveWindow(IntPtr selfHwnd, IntPtr targetHwnd)
-    {
-        IntPtr cur = targetHwnd;
-        for (int i = 0; i < 24; i++)
-        {
-            cur = NativeMethods.GetWindow(cur, NativeMethods.GW_HWNDPREV);
-            if (cur == IntPtr.Zero)
-            {
-                return false;
-            }
-
-            if (cur == selfHwnd)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    private static bool IsCoveredBy(IntPtr selfHwnd, IntPtr targetHwnd) =>
+        FullscreenDetector.IsWindowAbove(targetHwnd, selfHwnd);
 
     private void OnMouseDown(object sender, MouseButtonEventArgs e)
     {

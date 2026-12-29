@@ -31,6 +31,13 @@
     <!-- 托盘与桌面窗口使用的多分辨率图标（录制中 / 已暂停）。 -->
     <EmbeddedResource Include="..\..\assets\keytrace.ico" LogicalName="KeyTrace.assets.keytrace.ico" />
     <EmbeddedResource Include="..\..\assets\keytrace-paused.ico" LogicalName="KeyTrace.assets.keytrace-paused.ico" />
+    <!-- 2x Retina 暗色磨砂美式键盘底图与透明高清键标顶层图 -->
+    <EmbeddedResource Include="..\..\assets\keyboard-ansi-base.png" LogicalName="KeyTrace.assets.keyboard-ansi-base.png" />
+    <EmbeddedResource Include="..\..\assets\keyboard-ansi-overlay.png" LogicalName="KeyTrace.assets.keyboard-ansi-overlay.png" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="WPF-UI" Version="4.3.0" />
   </ItemGroup>
 
 </Project>

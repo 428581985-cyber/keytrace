@@ -420,9 +420,11 @@ internal sealed class UpdateDialog : Window
                 TextBlock dot = new()
                 {
                     Text = "•",
-                    FontSize = 12.5,
-                    Foreground = DarkTheme.GreenBrush,
+                    FontFamily = FluentThemeHost.CleanUiFont,
+                    FontSize = 13,
+                    Foreground = FluentThemeHost.ResolveBrush("AccentFillColorDefaultBrush", DarkTheme.GreenBrush),
                     VerticalAlignment = VerticalAlignment.Top,
+                    Margin = new Thickness(0, 1, 0, 0),
                 };
                 TextBlock content = BuildFormattedTextBlock(itemText);
                 Grid.SetColumn(dot, 0);
@@ -443,14 +445,15 @@ internal sealed class UpdateDialog : Window
 
     private static void AddVersionHeader(StackPanel target, string version, bool isLatest)
     {
+        Brush latestBrush = FluentThemeHost.ResolveBrush("AccentFillColorDefaultBrush", DarkTheme.GreenBrush);
         TextBlock tb = new()
         {
             Text = version,
-            FontFamily = DarkTheme.MonoFont,
-            FontSize = 13.5,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = isLatest ? DarkTheme.GreenBrush : DarkTheme.TextBrush,
-            Margin = new Thickness(0, target.Children.Count == 0 ? 0 : 10, 0, 6),
+            FontFamily = FluentThemeHost.CleanUiFont,
+            FontSize = 14,
+            FontWeight = FontWeights.Bold,
+            Foreground = isLatest ? latestBrush : FluentThemeHost.TextPrimary,
+            Margin = new Thickness(0, target.Children.Count == 0 ? 0 : 14, 0, 6),
         };
         target.Children.Add(tb);
     }
@@ -459,10 +462,13 @@ internal sealed class UpdateDialog : Window
     {
         TextBlock tb = new()
         {
+            FontFamily = FluentThemeHost.CleanUiFont,
             FontSize = 12.5,
-            Foreground = DarkTheme.TextBrush,
+            FontWeight = FontWeights.Normal,
+            Foreground = FluentThemeHost.TextPrimary,
+            Opacity = 0.88,
             TextWrapping = TextWrapping.Wrap,
-            LineHeight = 19,
+            LineHeight = 21,
         };
 
         int cursor = 0;
@@ -475,15 +481,15 @@ internal sealed class UpdateDialog : Window
 
             if (m.Groups["bold"].Success)
             {
-                tb.Inlines.Add(new Run(m.Groups["bold"].Value) { FontWeight = FontWeights.SemiBold });
+                tb.Inlines.Add(new Run(m.Groups["bold"].Value) { FontWeight = FontWeights.Bold });
             }
             else if (m.Groups["code"].Success)
             {
                 tb.Inlines.Add(new Run(m.Groups["code"].Value)
                 {
-                    FontFamily = DarkTheme.MonoFont,
-                    FontSize = 11.8,
-                    Foreground = DarkTheme.GreenBrush,
+                    FontFamily = FluentThemeHost.CleanUiFont,
+                    FontSize = 12.2,
+                    Foreground = FluentThemeHost.ResolveBrush("AccentFillColorDefaultBrush", DarkTheme.GreenBrush),
                 });
             }
             else if (m.Groups["linkText"].Success)

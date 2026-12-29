@@ -29,13 +29,16 @@ internal static class NativeMethods
 
     /// <summary>Flags 里这一位置 1 表示"松开"，0 表示"按下"。</summary>
     internal const ushort RI_KEY_BREAK = 0x01;
+    internal const ushort RI_KEY_E0 = 0x02;
 
     // ---------- 窗口样式与 DWM ----------
     internal const uint WS_POPUP = 0x80000000;
     internal const int GWL_EXSTYLE = -20;
     internal const int WS_EX_NOACTIVATE = 0x08000000;
     internal const int WS_EX_TOOLWINDOW = 0x00000080;
+    internal const int DWMWA_CLOAKED = 14;
     internal const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+    internal static readonly IntPtr HWND_NOTOPMOST = new(-2);
 
     // ---------- 进程访问权限 ----------
     /// <summary>只读进程信息的最小权限，不需要 PROCESS_QUERY_INFORMATION 那么高。</summary>
@@ -282,6 +285,12 @@ internal static class NativeMethods
 
     [DllImport("user32.dll", SetLastError = true)]
     internal static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    internal static extern uint RegisterWindowMessage(string lpString);
+
+    [DllImport("dwmapi.dll")]
+    internal static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 
     [DllImport("user32.dll")]
     internal static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);

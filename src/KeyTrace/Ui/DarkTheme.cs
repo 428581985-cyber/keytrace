@@ -15,21 +15,37 @@ namespace KeyTrace.Ui;
 /// </summary>
 internal static class DarkTheme
 {
-    public static readonly FontFamily UiFont = new("Microsoft YaHei UI, Segoe UI, sans-serif");
-    public static readonly FontFamily MonoFont = new("Consolas, Cascadia Mono, monospace");
+    public static readonly FontFamily UiFont = new("Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI, sans-serif");
+    public static readonly FontFamily MonoFont = new("Cascadia Mono, Consolas, monospace");
+    public static readonly FontFamily IconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol");
 
-    public static readonly SolidColorBrush BgBrush = Freeze(0x16, 0x16, 0x16);
-    public static readonly SolidColorBrush SidebarBrush = Freeze(0x1B, 0x1B, 0x1B);
-    public static readonly SolidColorBrush PanelBrush = Freeze(0x1F, 0x1F, 0x1F);
-    public static readonly SolidColorBrush ElevatedBrush = Freeze(0x26, 0x26, 0x26);
-    public static readonly SolidColorBrush HoverBrush = Freeze(0x2E, 0x2E, 0x2E);
-    public static readonly SolidColorBrush PressedBrush = Freeze(0x36, 0x36, 0x36);
-    public static readonly SolidColorBrush BorderBrush = Freeze(0x2E, 0x2E, 0x2E);
-    public static readonly SolidColorBrush BorderStrongBrush = Freeze(0x42, 0x42, 0x42);
+    // Windows 11 Fluent 2 Dark 表面色阶（严禁容器套容器）
+    public static readonly SolidColorBrush ShellBgBrush = Freeze(0x1C, 0x1C, 0x1C);
+    public static readonly SolidColorBrush CanvasBgBrush = Freeze(0x23, 0x23, 0x23);
+    public static readonly SolidColorBrush CanvasBorderBrush = Freeze(0x2E, 0x2E, 0x2E);
+    public static readonly SolidColorBrush NavSelectedBrush = Freeze(0x2C, 0x2C, 0x2C);
+    public static readonly SolidColorBrush NavHoverBrush = Freeze(0x27, 0x27, 0x27);
+    public static readonly SolidColorBrush FluentCardBgBrush = Freeze(0x2B, 0x2B, 0x2B);
+    public static readonly SolidColorBrush FluentCardHoverBrush = Freeze(0x32, 0x32, 0x32);
+    public static readonly SolidColorBrush FluentCardBorderBrush = Freeze(0x35, 0x35, 0x35);
+    public static readonly SolidColorBrush FluentControlBgBrush = Freeze(0x32, 0x32, 0x32);
+    public static readonly SolidColorBrush FluentControlHoverBrush = Freeze(0x3B, 0x3B, 0x3B);
+    public static readonly SolidColorBrush FluentControlBorderBrush = Freeze(0x42, 0x42, 0x42);
+    public static readonly SolidColorBrush FluentAccentBrush = Freeze(0x4A, 0xDE, 0x80);
+    public static readonly SolidColorBrush FluentDividerBrush = Freeze(0x30, 0x30, 0x30);
 
-    public static readonly SolidColorBrush TextBrush = Freeze(0xE8, 0xE6, 0xE3);
-    public static readonly SolidColorBrush DimBrush = Freeze(0x9A, 0x96, 0x8F);
-    public static readonly SolidColorBrush FaintBrush = Freeze(0x6B, 0x67, 0x5F);
+    public static readonly SolidColorBrush BgBrush = Freeze(0x1C, 0x1C, 0x1C);
+    public static readonly SolidColorBrush SidebarBrush = Freeze(0x1C, 0x1C, 0x1C);
+    public static readonly SolidColorBrush PanelBrush = Freeze(0x2B, 0x2B, 0x2B);
+    public static readonly SolidColorBrush ElevatedBrush = Freeze(0x32, 0x32, 0x32);
+    public static readonly SolidColorBrush HoverBrush = Freeze(0x38, 0x38, 0x38);
+    public static readonly SolidColorBrush PressedBrush = Freeze(0x29, 0x29, 0x29);
+    public static readonly SolidColorBrush BorderBrush = Freeze(0x34, 0x34, 0x34);
+    public static readonly SolidColorBrush BorderStrongBrush = Freeze(0x45, 0x45, 0x45);
+
+    public static readonly SolidColorBrush TextBrush = Freeze(0xF3, 0xF3, 0xF3);
+    public static readonly SolidColorBrush DimBrush = Freeze(0xA0, 0xA0, 0xA0);
+    public static readonly SolidColorBrush FaintBrush = Freeze(0x73, 0x73, 0x73);
 
     public static readonly SolidColorBrush GreenBrush = Freeze(0x5B, 0xA3, 0x6F);
     public static readonly SolidColorBrush GreenBgBrush = Freeze(0x1D, 0x2E, 0x22);
@@ -142,6 +158,198 @@ internal static class DarkTheme
             pressedBg: PressedBrush,
             border: active ? BlueBrush : BorderBrush,
             cornerRadius: 5);
+    }
+
+    public static Button CreateFluentButton(string text, string? iconGlyph = null)
+    {
+        object content;
+        if (!string.IsNullOrEmpty(iconGlyph))
+        {
+            StackPanel sp = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            sp.Children.Add(new TextBlock
+            {
+                Text = iconGlyph,
+                FontFamily = IconFont,
+                FontSize = 13,
+                Foreground = TextBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 7, 0),
+            });
+            sp.Children.Add(new TextBlock
+            {
+                Text = text,
+                FontFamily = UiFont,
+                FontSize = 12.5,
+                Foreground = TextBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            content = sp;
+        }
+        else
+        {
+            content = text;
+        }
+
+        return new Button
+        {
+            Content = content,
+            Cursor = System.Windows.Input.Cursors.Hand,
+            Height = 30,
+            Padding = new Thickness(12, 0, 12, 0),
+            FontSize = 12.5,
+            Foreground = TextBrush,
+            Style = CreateRoundedButtonStyle(
+                normalBg: FluentControlBgBrush,
+                hoverBg: FluentControlHoverBrush,
+                pressedBg: PressedBrush,
+                border: FluentControlBorderBrush,
+                cornerRadius: 5),
+        };
+    }
+
+    public static Button CreateFluentSegmentButton(string text, bool active)
+    {
+        Button btn = new()
+        {
+            Content = text,
+            Cursor = System.Windows.Input.Cursors.Hand,
+            Height = 28,
+            Padding = new Thickness(12, 0, 12, 0),
+            FontSize = 12.5,
+            FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
+            Foreground = active ? TextBrush : DimBrush,
+            Style = CreateRoundedButtonStyle(
+                normalBg: active ? FluentControlHoverBrush : Brushes.Transparent,
+                hoverBg: active ? FluentControlHoverBrush : NavHoverBrush,
+                pressedBg: PressedBrush,
+                border: Brushes.Transparent,
+                cornerRadius: 4),
+        };
+        return btn;
+    }
+
+    public static void SetFluentSegmentActive(Button btn, bool active)
+    {
+        btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+        btn.Foreground = active ? TextBrush : DimBrush;
+        btn.Style = CreateRoundedButtonStyle(
+            normalBg: active ? FluentControlHoverBrush : Brushes.Transparent,
+            hoverBg: active ? FluentControlHoverBrush : NavHoverBrush,
+            pressedBg: PressedBrush,
+            border: Brushes.Transparent,
+            cornerRadius: 4);
+    }
+
+    public static (Button Button, Border Indicator, TextBlock IconText, TextBlock LabelText) CreateFluentNavItem(
+        string glyph,
+        string label,
+        bool active)
+    {
+        Border indicator = new()
+        {
+            Width = 3,
+            Height = 16,
+            CornerRadius = new CornerRadius(1.5),
+            Background = FluentAccentBrush,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 10, 0),
+            Visibility = active ? Visibility.Visible : Visibility.Hidden,
+        };
+
+        TextBlock iconText = new()
+        {
+            Text = glyph,
+            FontFamily = IconFont,
+            FontSize = 15,
+            Foreground = active ? FluentAccentBrush : DimBrush,
+            VerticalAlignment = VerticalAlignment.Center,
+            Width = 20,
+            TextAlignment = TextAlignment.Center,
+            Margin = new Thickness(0, 0, 10, 0),
+        };
+
+        TextBlock labelText = new()
+        {
+            Text = label,
+            FontFamily = UiFont,
+            FontSize = 13,
+            FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
+            Foreground = active ? TextBrush : DimBrush,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        StackPanel content = new()
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
+        content.Children.Add(indicator);
+        content.Children.Add(iconText);
+        content.Children.Add(labelText);
+
+        Button btn = new()
+        {
+            Content = content,
+            Cursor = System.Windows.Input.Cursors.Hand,
+            Height = 36,
+            Margin = new Thickness(8, 1.5, 8, 1.5),
+            Padding = new Thickness(4, 0, 12, 0),
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            Style = CreateLeftAlignedNavButtonStyle(active),
+        };
+
+        return (btn, indicator, iconText, labelText);
+    }
+
+    public static void SetFluentNavActive(
+        Button btn,
+        Border indicator,
+        TextBlock iconText,
+        TextBlock labelText,
+        bool active)
+    {
+        indicator.Visibility = active ? Visibility.Visible : Visibility.Hidden;
+        iconText.Foreground = active ? FluentAccentBrush : DimBrush;
+        labelText.Foreground = active ? TextBrush : DimBrush;
+        labelText.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+        btn.Style = CreateLeftAlignedNavButtonStyle(active);
+    }
+
+    private static Style CreateLeftAlignedNavButtonStyle(bool active)
+    {
+        Brush normalBg = active ? NavSelectedBrush : Brushes.Transparent;
+        Brush hoverBg = active ? NavSelectedBrush : NavHoverBrush;
+
+        Style style = new(typeof(Button));
+        style.Setters.Add(new Setter(WpfControl.BorderThicknessProperty, new Thickness(0)));
+        style.Setters.Add(new Setter(WpfControl.BackgroundProperty, normalBg));
+        style.Setters.Add(new Setter(WpfControl.HorizontalContentAlignmentProperty, HorizontalAlignment.Left));
+        style.Setters.Add(new Setter(WpfControl.VerticalContentAlignmentProperty, VerticalAlignment.Center));
+
+        FrameworkElementFactory root = new(typeof(Border));
+        root.Name = "bd";
+        root.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(WpfControl.BackgroundProperty));
+        root.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+        root.SetValue(Border.PaddingProperty, new TemplateBindingExtension(WpfControl.PaddingProperty));
+
+        FrameworkElementFactory presenter = new(typeof(ContentPresenter));
+        presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Left);
+        presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        root.AppendChild(presenter);
+
+        ControlTemplate template = new(typeof(Button)) { VisualTree = root };
+
+        Trigger hover = new() { Property = UIElement.IsMouseOverProperty, Value = true };
+        hover.Setters.Add(new Setter(WpfControl.BackgroundProperty, hoverBg, "bd"));
+        template.Triggers.Add(hover);
+
+        Trigger pressed = new() { Property = ButtonBase.IsPressedProperty, Value = true };
+        pressed.Setters.Add(new Setter(WpfControl.BackgroundProperty, PressedBrush, "bd"));
+        template.Triggers.Add(pressed);
+
+        style.Setters.Add(new Setter(WpfControl.TemplateProperty, template));
+        return style;
     }
 
     public static Border CreateCard(UIElement child, Thickness? padding = null) => new()
