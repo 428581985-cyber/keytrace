@@ -162,3 +162,56 @@ jobs:
             dist/KeyTrace-*.exe
             dist/KeyTrace-*.zip
             dist/SHA256SUMS.txt
+
+      - name: Sync installer and manifest to Cloudflare R2
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release == true
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_R2_API_TOKEN: ${{ secrets.CLOUDFLARE_R2_API_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:CLOUDFLARE_ACCOUNT_ID) -or [string]::IsNullOrWhiteSpace($env:CLOUDFLARE_R2_API_TOKEN)) {
+            Write-Host "Skipping Cloudflare R2 sync (CLOUDFLARE_ACCOUNT_ID or CLOUDFLARE_R2_API_TOKEN not configured)."
+            exit 0
+          }
+
+          $ver = $env:RELEASE_VERSION
+          $bucket = 'keytrace-releases'
+          $baseApi = "https://api.cloudflare.com/client/v4/accounts/$($env:CLOUDFLARE_ACCOUNT_ID)/r2/buckets/$bucket/objects"
+          $exeName = "KeyTrace-Setup-$ver-win-x64.exe"
+          $exePath = "dist/$exeName"
+          $sumsPath = "dist/SHA256SUMS.txt"
+
+          if (-not (Test-Path $exePath)) { throw "Installer not found: $exePath" }
+          $sha256 = (Get-FileHash $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item $exePath).Length
+
+          $manifest = @{
+            tagName = $ver
+            name = $exeName
+            sha256 = $sha256
+            size = $size
+            url = "https://dl.keytrace.me/$ver/$exeName"
+            checksumsUrl = "https://dl.keytrace.me/$ver/SHA256SUMS.txt"
+            githubUrl = "https://github.com/428581985-cyber/keytrace/releases/tag/$ver"
+            updatedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+          }
+          $manifestPath = 'dist/latest.json'
+          [System.IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
+
+          function Upload-R2([string]$Key, [string]$FilePath, [string]$ContentType) {
+            Write-Host "Uploading $Key ($ContentType)..."
+            & curl.exe --fail-with-body -sS -X PUT `
+              -H "Authorization: Bearer $($env:CLOUDFLARE_R2_API_TOKEN)" `
+              -H "Content-Type: $ContentType" `
+              --data-binary "@$FilePath" `
+              "$baseApi/$Key"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to upload $Key to R2" }
+          }
+
+          Upload-R2 "$ver/$exeName" $exePath 'application/octet-stream'
+          Upload-R2 "$ver/SHA256SUMS.txt" $sumsPath 'text/plain; charset=utf-8'
+          Upload-R2 'latest.json' $manifestPath 'application/json; charset=utf-8'
+          Write-Host "Cloudflare R2 sync complete for $ver (https://dl.keytrace.me/$ver/$exeName)"
